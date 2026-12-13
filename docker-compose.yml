@@ -1,0 +1,54 @@
+name: knopilot
+
+services:
+  postgres:
+    image: pgvector/pgvector:pg16
+    pull_policy: never
+    container_name: knopilot-postgres
+    ports:
+      - "127.0.0.1:28432:5432"
+    environment:
+      POSTGRES_DB: knopilot
+      POSTGRES_USER: knopilot
+      POSTGRES_PASSWORD: knopilot
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "knopilot", "-d", "knopilot"]
+      interval: 5s
+      timeout: 3s
+      retries: 15
+
+  redis:
+    image: redis:7.4-alpine
+    pull_policy: never
+    container_name: knopilot-redis
+    ports:
+      - "127.0.0.1:28379:6379"
+    command: ["redis-server", "--appendonly", "yes"]
+    volumes:
+      - redis-data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 15
+
+  minio:
+    image: cgr.dev/chainguard/minio:latest
+    pull_policy: never
+    container_name: knopilot-minio
+    ports:
+      - "127.0.0.1:28900:9000"
+      - "127.0.0.1:28901:9001"
+    environment:
+      MINIO_ROOT_USER: minioadmin
+      MINIO_ROOT_PASSWORD: minioadmin
+    command: ["server", "/data", "--console-address", ":9001"]
+    volumes:
+      - minio-data:/data
+
+volumes:
+  postgres-data:
+  redis-data:
+  minio-data:
