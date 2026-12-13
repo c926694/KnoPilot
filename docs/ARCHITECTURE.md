@@ -1,6 +1,6 @@
 # KnoPilot 系统架构设计文档
 
-KnoPilot 是基于 Go 开发的企业级知识库与 Agentic RAG 平台，参考 `Tencent/WeKnora` 的核心 Agent 引擎与检索流水线设计。
+KnoPilot 是基于 Go 开发的企业级知识库与 Agentic RAG 平台，集成了文档解析、混合检索重排、ReAct Agent 推理引擎与全链路观测能力。
 
 ## 1. 总体系统架构
 
@@ -95,7 +95,7 @@ KnoPilot/
 │   ├── chunker/                     # 结构感知切分与父子分片引擎
 │   ├── retrieval/                   # 并发多路召回、RRF 融合、Rerank、父块扩展与引用编号
 │   ├── worker/                      # Redis 异步入库 Worker 池与状态机、记忆提炼 Worker
-│   ├── agent/                       # 核心 ReAct Agent Runtime（对标 WeKnora）
+│   ├── agent/                       # 核心 ReAct Agent Runtime
 │   │   ├── engine.go                # ReAct 主循环、步数限制、重复调用拦截
 │   │   ├── think.go                 # 流式 LLM 调用、空闲超时看门狗
 │   │   ├── act.go                   # 并发/串行工具调度、errgroup、顺序屏障
@@ -164,7 +164,7 @@ stateDiagram-v2
   - 按 `doc_id` 分组并按 `start_offset` 排序，对同一文档中相邻或偏移重叠的父分片执行区间合并去重，消除上下文碎片。
 - **精确来源引用**：为注入模型上下文的每段知识分配连续编号 `[1]`、`[2]`...，结构体携带 `index`、`kb_id`、`kb_name`、`doc_id`、`doc_name`、`chunk_id`、`page_num`、`heading_path`、`start_offset`、`end_offset`、`snippet`、`score`。
 
-### 3.4 Go Agent Runtime 核心引擎（参考 Tencent/WeKnora）
+### 3.4 Go Agent Runtime 核心引擎
 
 ```mermaid
 flowchart LR
