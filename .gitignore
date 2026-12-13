@@ -1,0 +1,28 @@
+# 参考资料与中间产物目录
+.reference/
+.scratch/
+.orca-specs/
+
+# Go 构建产物与测试覆盖率
+bin/
+*.exe
+*.test
+*.out
+coverage.html
+
+# 前端构建产物与依赖
+web/node_modules/
+web/dist/
+web/.vite/
+
+# 环境变量与本地运行数据
+.env
+.env.local
+*.db
+*.sqlite
+*.duckdb
+
+# 系统与编辑器文件
+.DS_Store
+.idea/
+.vscode/

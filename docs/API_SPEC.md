@@ -1,0 +1,95 @@
+# KnoPilot HTTP / SSE / MCP 接口规范
+
+所有 REST API 挂载在 `/api/v1` 前缀下，响应统一采用 JSON 格式：
+- 成功：`{"data": ...}` 或 `{"data": ..., "total": ...}`
+- 失败：`{"error": "错误说明"}`
+
+除 `/healthz`、`/api/v1/auth/register`、`/api/v1/auth/login` 与 `/mcp/:endpoint_id` 外，其余接口均需要 `Authorization: Bearer <jwt_token>` 请求头。
+
+## 1. 健康检查与认证接口
+
+| 方法 | 路径 | 说明 |
+| --- | --- | --- |
+| `GET` | `/healthz` | 服务健康检查（校验 PostgreSQL 与 Redis 连通性） |
+| `POST` | `/api/v1/auth/register` | 注册用户（`username`、`password` 非空即可，无格式限制；可选 `tenant_id` / `tenant_name` 创建或加入租户） |
+| `POST` | `/api/v1/auth/login` | 登录获取 JWT（`username`、`password`，可选 `tenant_id` 默认 `default`） |
+| `GET` | `/api/v1/auth/me` | 获取当前登录用户与租户信息 |
+| `GET` | `/api/v1/tenant/settings` | 获取当前租户外部模型配置（API Key 脱敏返回） |
+| `PUT` | `/api/v1/tenant/settings` | 更新当前租户外部模型配置（LLM / Embedding / Rerank / VLM / WebSearch） |
+
+## 2. 知识库与文档管理接口
+
+| 方法 | 路径 | 说明 |
+| --- | --- | --- |
+| `POST` | `/api/v1/kbs` | 创建知识库（名称、描述、可见范围、父子分块大小、重叠长度、Embedding 模型、向量/关键词权重、Rerank 开关与阈值） |
+| `GET` | `/api/v1/kbs` | 列出当前用户在当前租户下有权访问的知识库（含文档数量与分片数量） |
+| `GET` | `/api/v1/kbs/:kbId` | 获取知识库详情 |
+| `PUT` | `/api/v1/kbs/:kbId` | 更新知识库配置 |
+| `DELETE` | `/api/v1/kbs/:kbId` | 删除知识库及下属文档与分片 |
+| `POST` | `/api/v1/kbs/:kbId/documents/upload` | `multipart/form-data` 上传文档（字段 `file`，可选 `overwrite=true`）；支持 SHA256 去重，上传至 MinIO 后投递 Redis 异步入库队列 |
+| `GET` | `/api/v1/kbs/:kbId/documents` | 列出知识库下文档及当前异步状态（`pending/parsing/chunking/embedding/ready/failed`） |
+| `GET` | `/api/v1/documents/:docId` | 获取单个文档详情 |
+| `POST` | `/api/v1/documents/:docId/retry` | 重试失败文档入库（重置状态为 `pending` 并重新投递任务） |
+| `DELETE` | `/api/v1/documents/:docId` | 删除文档及关联父子分片与 MinIO 对象 |
+| `GET` | `/api/v1/documents/:docId/chunks` | 查看文档分片列表（支持 `chunk_type=parent|child|all` 筛选） |
+| `PUT` | `/api/v1/chunks/:chunkId` | 在线修正分片内容并自动触发增量向量与 `tsvector` 重算 |
+| `POST` | `/api/v1/kbs/:kbId/search` | 直接调试知识库检索（支持 `mode=hybrid|semantic|keyword`、`top_k`、`rerank`），返回原始向量/全文分数、RRF 与重排对比 |
+
+## 3. 对话、Agent 流式 SSE 与人工确认（HITL）接口
+
+| 方法 | 路径 | 说明 |
+| --- | --- | --- |
+| `POST` | `/api/v1/sessions` | 创建对话会话（`title`、`kb_ids`） |
+| `GET` | `/api/v1/sessions` | 列出当前用户的对话会话列表 |
+| `GET` | `/api/v1/sessions/:sessionId` | 获取会话详情与历史消息列表 |
+| `PUT` | `/api/v1/sessions/:sessionId` | 更新会话标题或绑定的 `kb_ids` |
+| `DELETE` | `/api/v1/sessions/:sessionId` | 删除会话及消息 |
+| `POST` | `/api/v1/sessions/:sessionId/chat/stream` | 发起 Agentic RAG 对话并返回 `text/event-stream` SSE 流；请求体：`{"query": "...", "kb_ids": [...], "enable_web_search": true, "max_steps": 8}` |
+| `GET` | `/api/v1/agent/approvals` | 列出当前用户待处理与历史 HITL 审批请求 |
+| `POST` | `/api/v1/agent/approvals/:approvalId/resolve` | 批准或拒绝高风险工具调用（请求体：`{"approved": true, "note": "..."}`），唤醒挂起中的 Agent |
+
+### SSE 事件格式
+每条事件采用标准 SSE 格式：`event: <type>\ndata: <json>\n\n`：
+- `event: thinking` -> `{"iteration": 1, "content": "..."}`
+- `event: tool_call` -> `{"iteration": 1, "call_id": "...", "tool_name": "search_knowledge", "args": {...}}`
+- `event: tool_result` -> `{"iteration": 1, "call_id": "...", "tool_name": "search_knowledge", "success": true, "duration_ms": 42, "output": "...", "data": {...}}`
+- `event: citation` -> `{"citations": [{"index": 1, "kb_id": "...", "kb_name": "...", "doc_id": "...", "doc_name": "...", "chunk_id": "...", "page_num": 1, "heading_path": "...", "start_offset": 0, "end_offset": 320, "snippet": "...", "score": 0.92}]}`
+- `event: compaction` -> `{"round": 4, "tokens_before": 14200, "tokens_after": 3600, "messages_before": 18, "messages_after": 6, "summary": "..."}`
+- `event: hitl_request` -> `{"approval_id": "...", "tool_name": "update_chunk_content", "args": {...}, "reason": "..."}`
+- `event: hitl_resolved` -> `{"approval_id": "...", "approved": true, "note": "..."}`
+- `event: answer_delta` -> `{"delta": "..."}`
+- `event: done` -> `{"message_id": "...", "trace_id": "...", "citations": [...], "usage": {"prompt_tokens": 500, "completion_tokens": 200, "total_tokens": 700}}`
+- `event: error` -> `{"message": "..."}`
+
+## 4. 跨会话长期记忆接口
+
+| 方法 | 路径 | 说明 |
+| --- | --- | --- |
+| `GET` | `/api/v1/memories` | 列出当前用户长期记忆条目（支持 `category`、`query` 筛选） |
+| `POST` | `/api/v1/memories` | 手动新增长期记忆条目并自动生成向量 |
+| `PUT` | `/api/v1/memories/:memoryId` | 编辑记忆内容与分类并重算向量 |
+| `DELETE` | `/api/v1/memories/:memoryId` | 删除记忆条目 |
+| `POST` | `/api/v1/sessions/:sessionId/extract-memories` | 手动触发该会话的异步长期记忆提炼任务 |
+
+## 5. 内置 MCP Server 管理与协议端点
+
+| 方法 | 路径 | 说明 |
+| --- | --- | --- |
+| `POST` | `/api/v1/mcp/endpoints` | 创建 MCP 端点（返回一次性明文 `api_key`，数据库仅存哈希） |
+| `GET` | `/api/v1/mcp/endpoints` | 列出当前租户 MCP 端点配置 |
+| `PUT` | `/api/v1/mcp/endpoints/:endpointId` | 更新知识库授权范围、允许工具列表、每分钟限流与启用状态 |
+| `DELETE` | `/api/v1/mcp/endpoints/:endpointId` | 删除 MCP 端点 |
+| `POST/GET/DELETE` | `/mcp/:endpointId` | 标准 MCP Streamable HTTP 协议端点，携带 `Authorization: Bearer <mcp_api_key>` 或 `X-API-Key: <mcp_api_key>`；暴露 `search_knowledge`、`list_documents`、`read_document` |
+
+## 6. 离线评测与全链路 Trace 接口
+
+| 方法 | 路径 | 说明 |
+| --- | --- | --- |
+| `POST` | `/api/v1/eval/datasets` | 创建或导入评测测试集（JSON 用例数组） |
+| `GET` | `/api/v1/eval/datasets` | 列出评测测试集 |
+| `DELETE` | `/api/v1/eval/datasets/:datasetId` | 删除评测测试集 |
+| `POST` | `/api/v1/eval/datasets/:datasetId/run` | 运行离线评测（对比 `vector_only` 与 `hybrid_rerank` 的 Recall@K、MRR、NDCG 与平均耗时） |
+| `GET` | `/api/v1/eval/runs` | 列出评测运行记录 |
+| `GET` | `/api/v1/eval/runs/:runId` | 获取单次评测详细报告与逐用例命中对比 |
+| `GET` | `/api/v1/traces` | 按 `session_id` 或时间倒序查询全链路追踪列表 |
+| `GET` | `/api/v1/traces/:traceId` | 获取单次追踪完整详情与有序 `spans`（用于 Bad Case 回放） |
