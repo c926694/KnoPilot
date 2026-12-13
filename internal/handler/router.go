@@ -11,12 +11,13 @@ import (
 	"golang.org/x/sync/errgroup"
 
 	"github.com/chenpeng/knopilot/internal/middleware"
+	"github.com/chenpeng/knopilot/internal/parser"
 	"github.com/chenpeng/knopilot/internal/pkg/auth"
 	"github.com/chenpeng/knopilot/internal/pkg/redis"
 	"github.com/chenpeng/knopilot/internal/service"
 )
 
-func NewRouter(pool *pgxpool.Pool, cache *redis.Client, jwt *auth.JWT, accounts *service.AuthService, knowledge *service.KnowledgeBaseService) *gin.Engine {
+func NewRouter(pool *pgxpool.Pool, cache *redis.Client, jwt *auth.JWT, accounts *service.AuthService, knowledge *service.KnowledgeBaseService, documents ...*service.DocumentService) *gin.Engine {
 	router := gin.New()
 	if err := router.SetTrustedProxies(nil); err != nil {
 		panic(err)
@@ -54,6 +55,9 @@ func NewRouter(pool *pgxpool.Pool, cache *redis.Client, jwt *auth.JWT, accounts 
 	authenticated.GET("/kbs/:kbId", kh.get)
 	authenticated.PUT("/kbs/:kbId", kh.update)
 	authenticated.DELETE("/kbs/:kbId", kh.delete)
+	if len(documents) > 0 {
+		documentHandler{service: documents[0], parsers: parser.NewRegistry()}.register(authenticated)
+	}
 	return router
 }
 
@@ -77,6 +81,8 @@ func respond(c *gin.Context, status int, data any, err error) {
 	case errors.Is(err, service.ErrInvalidCredentials):
 		status = http.StatusUnauthorized
 	case errors.Is(err, service.ErrUsernameTaken):
+		status = http.StatusConflict
+	case errors.Is(err, service.ErrDocumentConflict):
 		status = http.StatusConflict
 	case errors.Is(err, service.ErrNotFound):
 		status = http.StatusNotFound

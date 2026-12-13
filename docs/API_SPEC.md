@@ -35,6 +35,18 @@
 | `PUT` | `/api/v1/chunks/:chunkId` | 在线修正分片内容并自动触发增量向量与 `tsvector` 重算 |
 | `POST` | `/api/v1/kbs/:kbId/search` | 直接调试知识库检索（支持 `mode=hybrid|semantic|keyword`、`top_k`、`rerank`），返回原始向量/全文分数、RRF 与重排对比 |
 
+上传单个文件，大小上限为 32 MiB。新上传、覆盖重传和失败重试返回 HTTP 202。按 SHA256 命中已有文档时返回 HTTP 200，`data` 中带有 `deduplicated: true`。知识库所有者和文档上传者可以覆盖、重试、删除和修正对应文档。
+
+分片修正请求体为 `{"content":"修订后的正文"}`。修正子分片时同步更新其向量和全文索引。修正父分片时同时重新生成其子分片。引用继续使用原文 rune 偏移。
+
+检索请求体为 `{"query":"链路告警","mode":"hybrid","top_k":6,"rerank":true}`，其中 `mode` 默认 `hybrid`，省略 `top_k` 和 `rerank` 时使用知识库设置。响应的 `data` 包含展开后的 `contexts`、带连续编号的 `citations` 和 `trace`。追踪记录包含 `vector_hits`、`keyword_hits`、`rrf_hits` 和 `rerank_changes`。
+
+外部服务通过环境变量或租户 `model_config` 中对应的小写字段配置。Chat Completions 使用 `OPENAI_BASE_URL`、`OPENAI_API_KEY` 和 `OPENAI_CHAT_MODEL`。Embedding 和 Rerank 各有独立的 `*_API_URL`、`*_API_KEY`、`*_MODEL`，分别使用 OpenAI Embeddings 和 `/rerank` 协议。自定义 Chat 地址可通过 `EMBEDDING_MODEL` 指定同一服务的向量模型。缺少可用密钥时使用本地 Embedding 或 Rerank。PostgreSQL 保存 384 维归一化向量，`EMBEDDING_DIM` 可指定投影时使用的中间维度。
+
+Rerank 默认使用 Cohere 和 Jina 格式。使用 Hugging Face Text Embeddings Inference 部署 BGE Reranker 时，设置 `RERANK_API_FORMAT=tei`。
+
+`VLM_API_URL` 接收 `multipart/form-data` 中的 `file` 和可选 `model` 字段，返回 `{"title":"设备手册","page_count":1,"sections":[{"heading_path":"巡检","page_num":1,"content":"正文"}]}`。`VLM_API_KEY` 用于 Bearer 认证。
+
 ## 3. 对话、Agent 流式 SSE 与人工确认（HITL）接口
 
 | 方法 | 路径 | 说明 |

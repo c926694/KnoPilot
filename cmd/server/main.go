@@ -15,12 +15,16 @@ import (
 
 	"github.com/chenpeng/knopilot/internal/config"
 	"github.com/chenpeng/knopilot/internal/handler"
+	"github.com/chenpeng/knopilot/internal/llm"
+	"github.com/chenpeng/knopilot/internal/parser"
 	"github.com/chenpeng/knopilot/internal/pkg/auth"
 	"github.com/chenpeng/knopilot/internal/pkg/db"
 	"github.com/chenpeng/knopilot/internal/pkg/redis"
 	"github.com/chenpeng/knopilot/internal/pkg/storage"
 	"github.com/chenpeng/knopilot/internal/repository"
+	"github.com/chenpeng/knopilot/internal/retrieval"
 	"github.com/chenpeng/knopilot/internal/service"
+	"github.com/chenpeng/knopilot/internal/worker"
 )
 
 func main() {
@@ -64,10 +68,18 @@ func run(ctx context.Context) error {
 	}
 	cancel()
 
-	knowledge := service.NewKnowledgeBaseService(repository.NewKnowledgeBaseRepository(pool), objects)
+	kbs := repository.NewKnowledgeBaseRepository(pool)
+	documents := repository.NewDocumentRepository(pool)
+	chunks := repository.NewChunkRepository(pool)
+	providers := llm.NewProviderResolver(repository.NewTenantRepository(pool), cfg.EmbeddingDim)
+	queue := worker.NewIngestQueue(cache)
+	ingest := worker.NewIngestWorker(queue, documents, kbs, objects, parser.NewRegistry(), providers)
+	engine := retrieval.NewEngine(chunks, documents, kbs, providers)
+	knowledge := service.NewKnowledgeBaseService(kbs, objects)
+	documentService := service.NewDocumentService(documents, chunks, kbs, objects, queue, providers, engine)
 	server := &http.Server{
 		Addr:              net.JoinHostPort("", strconv.Itoa(cfg.ServerPort)),
-		Handler:           handler.NewRouter(pool, cache, jwt, accounts, knowledge),
+		Handler:           handler.NewRouter(pool, cache, jwt, accounts, knowledge, documentService),
 		ReadHeaderTimeout: 5 * time.Second,
 		IdleTimeout:       60 * time.Second,
 	}
@@ -76,6 +88,16 @@ func run(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	workerContext, stopWorker := context.WithCancel(context.WithoutCancel(ctx))
+	workerDone := make(chan struct{})
+	go func() {
+		defer close(workerDone)
+		ingest.Run(workerContext, worker.DefaultConcurrency)
+	}()
+	defer func() {
+		stopWorker()
+		<-workerDone
+	}()
 	slog.Info("HTTP 服务已启动", "addr", listener.Addr().String())
 	done := make(chan error, 1)
 	go func() {

@@ -57,6 +57,23 @@ func (r *KnowledgeBaseRepository) GetVisible(ctx context.Context, tenantID, user
 	return pgx.CollectExactlyOneRow(rows, pgx.RowToStructByName[model.KnowledgeBase])
 }
 
+func (r *KnowledgeBaseRepository) Get(ctx context.Context, tenantID, id string) (model.KnowledgeBase, error) {
+	rows, err := r.pool.Query(ctx, `SELECT `+kbColumns+` FROM knowledge_bases WHERE tenant_id=$1 AND id=$2`, tenantID, id)
+	if err != nil {
+		return model.KnowledgeBase{}, err
+	}
+	return pgx.CollectExactlyOneRow(rows, pgx.RowToStructByName[model.KnowledgeBase])
+}
+
+func (r *KnowledgeBaseRepository) ListVisibleByIDs(ctx context.Context, tenantID, userID string, ids []string) ([]model.KnowledgeBase, error) {
+	rows, err := r.pool.Query(ctx, `SELECT `+kbColumns+` FROM knowledge_bases WHERE id=ANY($1)
+		AND tenant_id=$2 AND (visibility='tenant' OR owner_user_id=$3) ORDER BY id`, ids, tenantID, userID)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, pgx.RowToStructByName[model.KnowledgeBase])
+}
+
 func (r *KnowledgeBaseRepository) Update(ctx context.Context, kb model.KnowledgeBase) (model.KnowledgeBase, error) {
 	var updated model.KnowledgeBase
 	err := pgx.BeginFunc(ctx, r.pool, func(tx pgx.Tx) error {
