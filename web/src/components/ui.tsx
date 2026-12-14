@@ -15,8 +15,8 @@ export function Button({ variant = 'secondary', icon, className = '', children, 
   </button>
 }
 
-export function IconButton({ label, icon, ...props }: ButtonHTMLAttributes<HTMLButtonElement> & { label: string; icon: LucideIcon }) {
-  return <Button {...props} variant="plain" className="icon-button" aria-label={label} title={label} icon={icon} />
+export function IconButton({ label, icon, className = '', ...props }: ButtonHTMLAttributes<HTMLButtonElement> & { label: string; icon: LucideIcon }) {
+  return <Button {...props} variant="plain" className={`icon-button ${className}`} aria-label={label} title={label} icon={icon} />
 }
 
 export function Field({ label, children }: { label: string; children: ReactNode }) {
@@ -107,7 +107,7 @@ export function Sheet({ title, children, onClose, drawer = false }: {
 
   return <dialog ref={ref} aria-labelledby={titleId} className={drawer ? 'sheet sheet--drawer' : 'sheet'}
     onCancel={event => { event.preventDefault(); onClose?.() }}>
-    <header className="sheet-heading glass">
+    <header className="sheet-heading">
       <h2 id={titleId}>{title}</h2>
       {onClose && <IconButton label="关闭" icon={X} onClick={onClose} />}
     </header>

@@ -27,6 +27,12 @@ export function errorMessage(error: unknown) {
   return error instanceof Error ? error.message : String(error)
 }
 
+export class ApiError extends Error {
+  constructor(message: string, readonly status: number) {
+    super(message)
+  }
+}
+
 interface RequestOptions {
   method?: string
   body?: object | FormData
@@ -53,7 +59,7 @@ async function request(path: string, options: RequestOptions = {}) {
     const message = response.headers.get('content-type')?.includes('application/json')
       ? (await response.json() as { error?: string }).error
       : undefined
-    throw new Error(message ?? `请求失败（HTTP ${response.status}）`)
+    throw new ApiError(message ?? `请求失败（HTTP ${response.status}）`, response.status)
   }
   return response
 }

@@ -1,15 +1,17 @@
-import { useEffect, useState } from 'react'
-import { api, errorMessage } from './client'
+import { useCallback, useEffect, useState } from 'react'
+import { api, ApiError, errorMessage } from './client'
 
 interface Resource<T> {
   path: string
   data?: T
   error?: string
+  status?: number
 }
 
 export function useApi<T>(path: string | null, pollingInterval?: number) {
   const [resource, setResource] = useState<Resource<T>>()
   const [revision, setRevision] = useState(0)
+  const refresh = useCallback(() => setRevision(value => value + 1), [])
 
   useEffect(() => {
     if (!path) return
@@ -21,7 +23,7 @@ export function useApi<T>(path: string | null, pollingInterval?: number) {
         const data = await api<T>(path!, { signal: controller.signal })
         if (!controller.signal.aborted) setResource({ path: path!, data })
       } catch (error) {
-        if (!controller.signal.aborted) setResource({ path: path!, error: errorMessage(error) })
+        if (!controller.signal.aborted) setResource({ path: path!, error: errorMessage(error), status: error instanceof ApiError ? error.status : undefined })
       } finally {
         if (pollingInterval && !controller.signal.aborted) {
           timeout = window.setTimeout(load, pollingInterval)
@@ -40,8 +42,9 @@ export function useApi<T>(path: string | null, pollingInterval?: number) {
   return {
     data: current?.data,
     error: current?.error,
+    status: current?.status,
     loading: Boolean(path && !current),
-    refresh: () => setRevision(value => value + 1),
+    refresh,
   }
 }
 

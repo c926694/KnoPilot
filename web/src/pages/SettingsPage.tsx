@@ -1,10 +1,11 @@
 import { useState } from 'react'
 import type { FormEvent } from 'react'
-import { Clipboard, Copy, Plus, Server, Settings2, Trash2 } from 'lucide-react'
+import { Activity, Clipboard, Copy, Plus, Server, Settings2, Trash2 } from 'lucide-react'
 import { api } from '../api/client'
 import { useAction, useApi } from '../api/hooks'
-import type { KnowledgeBase, McpConfig, McpEndpoint, McpEndpointCreated, ServiceName, TenantSettings } from '../api/types'
+import type { McpConfig, McpEndpoint, McpEndpointCreated, RuntimeStatus, ServiceName, TenantSettings } from '../api/types'
 import { Button, ConfirmSheet, Empty, Field, Icon, IconButton, Notice, PageHeading, Sheet } from '../components/ui'
+import { useWorkspaceResources } from '../context/WorkspaceResources'
 
 const serviceFields: Record<ServiceName, { label: string; urlKey: string; modelKey: string; modelLabel: string; apiKey: string }> = {
   llm: { label: 'Chat LLM', urlKey: 'openai_base_url', modelKey: 'openai_chat_model', modelLabel: 'Model', apiKey: 'openai_api_key' },
@@ -21,15 +22,41 @@ const toolOptions = [
 ]
 
 const serviceList: ServiceName[] = ['llm', 'embedding', 'rerank', 'vlm', 'web_search']
+const modelSources: Record<string, string> = { tenant: '租户配置', env: '环境变量', local: '本地内置' }
+const embeddingModes: Record<string, string> = { local: '本地内置', remote: '远程服务' }
+
+function RuntimeModels({ data, loading, status, error }: ReturnType<typeof useApi<RuntimeStatus>>) {
+  const items = data && [
+    { name: 'Chat', value: data.chat_model || '未配置', detail: modelSources[data.chat_source] ?? data.chat_source, enabled: data.chat_configured },
+    { name: 'Embedding', value: data.embedding_model, detail: embeddingModes[data.embedding_mode] ?? data.embedding_mode, enabled: true },
+    { name: 'Rerank', value: modelSources[data.rerank_source] ?? data.rerank_source, enabled: data.rerank_configured || data.rerank_source === 'local' },
+    { name: 'VLM', value: data.vlm_configured ? '已配置' : '未配置', enabled: data.vlm_configured },
+    { name: '联网搜索', value: data.web_search_configured ? '已配置' : '未配置', enabled: data.web_search_configured },
+  ]
+
+  return <section className="runtime-card card" aria-labelledby="runtime-heading">
+    <div className="section-heading"><h2 id="runtime-heading"><Icon icon={Activity} />当前运行时模型状态</h2></div>
+    {loading && <p className="muted" role="status">正在读取模型状态…</p>}
+    {status === 404 && <p className="muted">当前服务版本暂未提供运行时模型状态。</p>}
+    {status !== 404 && <Notice error>{error}</Notice>}
+    {items && <dl className="runtime-models">{items.map(item => <div key={item.name}>
+      <dt><i className={item.enabled ? 'runtime-enabled' : ''} />{item.name}</dt>
+      <dd><strong>{item.value}</strong>{item.detail && <small>{item.detail}</small>}</dd>
+    </div>)}</dl>}
+    {data?.chat_base_url && <p className="runtime-address">Chat Base URL <code>{data.chat_base_url}</code></p>}
+  </section>
+}
 
 export function SettingsPage() {
-  const knowledge = useApi<KnowledgeBase[]>('/kbs')
+  const { knowledge } = useWorkspaceResources()
   const endpoints = useApi<McpEndpoint[]>('/mcp/endpoints')
   const settings = useApi<TenantSettings>('/tenant/settings')
+  const runtime = useApi<RuntimeStatus>('/tenant/runtime-status')
   const [editing, setEditing] = useState<McpEndpoint | null | undefined>()
   const [deleting, setDeleting] = useState<McpEndpoint>()
   const [created, setCreated] = useState<McpEndpointCreated>()
   const [copied, setCopied] = useState(false)
+  const [settingsSaved, setSettingsSaved] = useState(false)
   const action = useAction()
 
   async function saveEndpoint(event: FormEvent<HTMLFormElement>) {
@@ -65,6 +92,7 @@ export function SettingsPage() {
 
   async function saveSettings(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
+    setSettingsSaved(false)
     const form = new FormData(event.currentTarget)
     const payload: TenantSettings = {}
     for (const service of serviceList) {
@@ -77,6 +105,8 @@ export function SettingsPage() {
     await action.run(async () => {
       await api('/tenant/settings', { method: 'PUT', body: payload })
       settings.refresh()
+      runtime.refresh()
+      setSettingsSaved(true)
     })
   }
 
@@ -90,15 +120,16 @@ export function SettingsPage() {
 
   return <section className="page-content">
     <PageHeading title="集成与设置">配置 MCP 访问范围和租户模型服务</PageHeading>
+    <RuntimeModels {...runtime} />
     <Notice error>{endpoints.error || settings.error || knowledge.error || action.error}</Notice>
     <section className="settings-section">
-      <div className="section-heading"><div><h2><Icon icon={Server} /> MCP Server</h2><p>创建受控端点供 Claude Desktop、Cursor 等客户端连接</p></div>
+      <div className="section-heading"><div><h2><Icon icon={Server} /> MCP Server</h2><p>为 MCP 客户端配置可以访问的知识库和工具。</p></div>
         <Button variant="primary" icon={Plus} onClick={() => { action.clearError(); setEditing(null) }}>创建端点</Button></div>
       {(endpoints.data ?? []).length === 0 && !endpoints.loading && <Empty icon={Server} title="尚未创建 MCP 端点">为客户端建立一个受限的知识库访问入口。</Empty>}
       <div className="endpoint-list">
         {(endpoints.data ?? []).map(endpoint => <article className="endpoint-card card" key={endpoint.id}>
           <div className="endpoint-main"><span className={`endpoint-state ${endpoint.enabled ? 'is-enabled' : ''}`}><i />{endpoint.enabled ? '已启用' : '已停用'}</span>
-            <h3>{endpoint.name}</h3><small>{endpoint.api_key_prefix ? `${endpoint.api_key_prefix}…` : 'API Key 已加密保存'} · 每分钟 {endpoint.rate_limit_per_minute} 次</small>
+            <h3>{endpoint.name}</h3><small>{endpoint.api_key_prefix ? `${endpoint.api_key_prefix}… · ` : ''}每分钟 {endpoint.rate_limit_per_minute} 次</small>
             <div className="endpoint-tags">{endpoint.allowed_tools.map(tool => <span key={tool}>{toolOptions.find(item => item.id === tool)?.name ?? tool}</span>)}</div>
           </div><div className="actions"><Button variant="plain" onClick={() => { action.clearError(); setEditing(endpoint) }}>配置</Button>
             <IconButton label={`删除端点 ${endpoint.name}`} icon={Trash2} onClick={() => setDeleting(endpoint)} /></div>
@@ -107,19 +138,19 @@ export function SettingsPage() {
     </section>
 
     <section className="settings-section model-settings">
-      <div className="section-heading"><div><h2><Icon icon={Settings2} /> 模型与外部服务</h2><p>地址和模型留空时使用内置确定性引擎</p></div></div>
-      <form className="service-grid" key={JSON.stringify(settings.data ?? {})} onSubmit={event => void saveSettings(event)}>
+      <div className="section-heading"><div><h2><Icon icon={Settings2} /> 模型与外部服务</h2><p>为当前租户设置服务地址、模型与 API Key。</p></div></div>
+      <form className="service-grid" key={JSON.stringify(settings.data ?? {})} onSubmit={event => void saveSettings(event)} onChange={() => setSettingsSaved(false)}>
         {serviceList.map(service => {
           const spec = serviceFields[service]
           const hasStoredKey = Boolean(settings.data?.[spec.apiKey])
           return <article className="service-card card" key={service}>
             <h3>{spec.label}</h3>
             <Field label="Base URL"><input name={spec.urlKey} defaultValue={settings.data?.[spec.urlKey] ?? ''} placeholder="留空使用内置服务或环境变量" /></Field>
-            <Field label={spec.modelLabel}><input name={spec.modelKey} defaultValue={settings.data?.[spec.modelKey] ?? ''} placeholder={service === 'web_search' ? 'tavily / serper / custom' : '模型名称'} /></Field>
-            <Field label="API Key"><input name={spec.apiKey} type="password" defaultValue="" placeholder={hasStoredKey ? '已配置密钥，留空保持不变' : '留空使用内置确定性引擎或环境变量'} autoComplete="new-password" /></Field>
+            <Field label={spec.modelLabel}><input name={spec.modelKey} defaultValue={settings.data?.[spec.modelKey] ?? ''} placeholder={service === 'web_search' ? '服务提供方' : '模型名称'} /></Field>
+            <Field label="API Key"><input name={spec.apiKey} type="password" defaultValue="" placeholder={hasStoredKey ? '已配置密钥，留空保持不变' : '输入服务密钥'} autoComplete="new-password" /></Field>
           </article>
         })}
-        <div className="settings-save"><Notice error>{action.error}</Notice><Button variant="primary" type="submit" disabled={action.busy}>保存服务配置</Button></div>
+        <div className="settings-save"><Notice>{settingsSaved && '已保存服务配置。'}</Notice><Button variant="primary" type="submit" disabled={action.busy || settings.loading || Boolean(settings.error)}>保存服务配置</Button></div>
       </form>
     </section>
 
@@ -140,7 +171,7 @@ export function SettingsPage() {
     {created && <Sheet title="端点已创建" onClose={() => setCreated(undefined)}>
       <Notice>API Key 仅在创建后显示一次，请立即复制并保存。</Notice>
       <Field label="API Key"><div className="copy-field"><code>{created.api_key}</code><IconButton label="复制 API Key" icon={Clipboard} onClick={() => void copyValue(created.api_key)} /></div></Field>
-      <div className="config-snippet"><div className="snippet-heading"><strong>Claude Desktop / Cursor 配置</strong><Button variant="plain" icon={Copy} onClick={() => void copyValue(JSON.stringify({ mcpServers: { [created.name]: { url: `${window.location.origin}/mcp/${created.id}`, headers: { 'X-API-Key': created.api_key } } } }, null, 2))}>{copied ? '已复制' : '复制配置'}</Button></div>
+      <div className="config-snippet"><div className="snippet-heading"><strong>MCP 客户端配置</strong><Button variant="plain" icon={Copy} onClick={() => void copyValue(JSON.stringify({ mcpServers: { [created.name]: { url: `${window.location.origin}/mcp/${created.id}`, headers: { 'X-API-Key': created.api_key } } } }, null, 2))}>{copied ? '已复制' : '复制配置'}</Button></div>
         <pre className="json">{JSON.stringify({ mcpServers: { [created.name]: { url: `${window.location.origin}/mcp/${created.id}`, headers: { 'X-API-Key': created.api_key } } } }, null, 2)}</pre>
       </div>
       <div className="actions end"><Button variant="primary" onClick={() => setCreated(undefined)}>完成</Button></div>

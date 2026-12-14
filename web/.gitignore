@@ -1,4 +1,4 @@
 node_modules/
 dist/
-.local/
-*.tsbuildinfo
+.vite/
+.scratch/

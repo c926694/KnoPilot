@@ -1,7 +1,7 @@
 import { useState } from 'react'
 import type { FormEvent } from 'react'
 import { ArrowRight } from 'lucide-react'
-import { Brand } from '../App'
+import { Brand } from '../components/Brand'
 import { api, setToken } from '../api/client'
 import { useAction } from '../api/hooks'
 import type { AuthResult } from '../api/types'
@@ -42,7 +42,6 @@ export function AuthPage() {
           {action.busy ? '正在提交…' : registering ? '创建账号' : '登录'}
         </Button>
       </form>
-      {!registering && <p className="auth-hint">默认测试账号 <code>admin</code> · 密码 <code>admin</code></p>}
     </section>
   </main>
 }

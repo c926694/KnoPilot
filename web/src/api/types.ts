@@ -30,6 +30,7 @@ export interface KnowledgeBase extends KnowledgeConfig {
   id: string
   document_count?: number
   chunk_count?: number
+  updated_at: string
 }
 
 export type DocumentStatus = 'pending' | 'parsing' | 'chunking' | 'embedding' | 'ready' | 'failed'
@@ -38,27 +39,35 @@ export interface KnowledgeDocument {
   id: string
   filename: string
   status: DocumentStatus
+  file_ext: string
   file_size: number
+  page_count: number
   error_message: string
   parent_chunk_count: number
   child_chunk_count: number
 }
 
-export interface KnowledgeSearchResult {
+export interface RankedHit {
   chunk_id: string
   doc_id: string
-  doc_name?: string
-  content: string
-  vector_score?: number
-  keyword_score?: number
-  rrf_score?: number
-  rerank_score?: number
-  rank_before?: number
-  rank_after?: number
+  rank: number
+  score: number
+}
+
+export interface KnowledgeSearchResult {
+  contexts: (Citation & { content: string })[]
+  citations: Citation[]
+  trace: {
+    vector_hits: RankedHit[]
+    keyword_hits: RankedHit[]
+    rrf_hits: RankedHit[]
+    rerank_changes: { chunk_id: string; previous_rank: number; rank: number; score: number }[]
+  }
 }
 
 export interface Chunk {
   id: string
+  parent_chunk_id: string
   chunk_type: 'parent' | 'child'
   chunk_index: number
   content: string
@@ -165,6 +174,19 @@ export interface McpEndpoint extends McpConfig {
 export type ServiceName = 'llm' | 'embedding' | 'rerank' | 'vlm' | 'web_search'
 
 export type TenantSettings = Record<string, string>
+
+export interface RuntimeStatus {
+  chat_configured: boolean
+  chat_source: string
+  chat_model: string
+  chat_base_url: string
+  embedding_mode: string
+  embedding_model: string
+  rerank_configured: boolean
+  rerank_source: string
+  vlm_configured: boolean
+  web_search_configured: boolean
+}
 
 export interface EvalCase {
   id?: string

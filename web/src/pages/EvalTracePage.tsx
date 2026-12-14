@@ -3,8 +3,9 @@ import type { FormEvent } from 'react'
 import { Activity, BarChart3, ChevronDown, Clock3, FileUp, GitBranch, Play, Plus, Search, X } from 'lucide-react'
 import { api } from '../api/client'
 import { useAction, useApi } from '../api/hooks'
-import type { EvalCase, EvalDataset, EvalDatasetInput, EvalRun, KnowledgeBase, Span, Trace, TraceDetail } from '../api/types'
+import type { EvalCase, EvalDataset, EvalDatasetInput, EvalRun, Span, Trace, TraceDetail } from '../api/types'
 import { Button, Disclosure, Empty, Field, Icon, Notice, PageHeading, Segmented, Sheet } from '../components/ui'
+import { useWorkspaceResources } from '../context/WorkspaceResources'
 
 const exampleCases: EvalCase[] = [
   { query: '请总结这份资料中的主要观点。', expected_answer: '填写期望回答或要点。', expected_doc_ids: [] },
@@ -20,17 +21,28 @@ function MetricChart({ run }: { run: EvalRun }) {
     ['MRR', run.vector_metrics.mrr, run.hybrid_metrics.mrr],
     ['NDCG', run.vector_metrics.ndcg, run.hybrid_metrics.ndcg],
   ] as const
-  return <div className="metric-chart" role="img" aria-label="纯向量检索与混合检索加 Rerank 的指标对比">
+  const latencies = [
+    ['纯向量检索', run.vector_metrics.avg_latency_ms, 'bar-vector'],
+    ['混合检索 + Rerank', run.hybrid_metrics.avg_latency_ms, 'bar-hybrid'],
+  ] as const
+  const maxLatency = Math.max(1, ...latencies.map(([, value]) => value))
+  return <div className="metric-chart">
     <div className="chart-legend"><span><i className="legend-vector" />纯向量检索</span><span><i className="legend-hybrid" />混合检索 + Rerank</span></div>
-    <div className="chart-bars">
+    <div className="chart-bars" role="img" aria-label={values.map(([name, vector, hybrid]) =>
+      `${name} 纯向量检索 ${(vector * 100).toFixed(1)}%，混合检索 ${(hybrid * 100).toFixed(1)}%`).join('。')}>
       {values.map(([name, vector, hybrid]) => <div className="chart-group" key={name}>
         <div className="chart-column"><span className="bar-value">{(vector * 100).toFixed(1)}%</span><div className="bar bar-vector" style={{ height: `${Math.max(2, Math.min(vector * 100, 100))}%` }} /></div>
         <div className="chart-column"><span className="bar-value">{(hybrid * 100).toFixed(1)}%</span><div className="bar bar-hybrid" style={{ height: `${Math.max(2, Math.min(hybrid * 100, 100))}%` }} /></div>
         <strong>{name}</strong>
       </div>)}
     </div>
-    <div className="latency-compare">
-      <span>平均耗时</span><strong>{run.vector_metrics.avg_latency_ms.toFixed(0)} ms</strong><span>→</span><strong>{run.hybrid_metrics.avg_latency_ms.toFixed(0)} ms</strong>
+    <div className="latency-compare"><h3>平均耗时</h3>
+      <dl>{latencies.map(([name, value, style]) => <div key={name}>
+        <dt>{name}</dt><dd>
+          <span className="latency-track" aria-hidden="true"><i className={style} style={{ width: `${value / maxLatency * 100}%` }} /></span>
+          <strong>{value.toFixed(1)} ms</strong>
+        </dd>
+      </div>)}</dl>
     </div>
   </div>
 }
@@ -54,7 +66,7 @@ function formatNumber(value: unknown) {
 
 export function EvalTracePage() {
   const [mode, setMode] = useState<'evaluation' | 'traces'>('evaluation')
-  const knowledge = useApi<KnowledgeBase[]>('/kbs')
+  const { knowledge } = useWorkspaceResources()
   const datasets = useApi<EvalDataset[]>('/eval/datasets')
   const [datasetId, setDatasetId] = useState('')
   const [runId, setRunId] = useState('')
@@ -128,7 +140,7 @@ export function EvalTracePage() {
           <section className="chart-card card"><div className="section-heading"><div><h2>检索效果对比</h2><p>本次运行的实际评测结果</p></div><span className={`status-badge status-${currentRun.status}`}>{currentRun.status === 'completed' ? '已完成' : currentRun.status === 'running' ? '正在运行' : '运行失败'}</span></div>
             <MetricChart run={currentRun} /></section>
           <section className="case-results"><h2>逐条用例</h2>
-            {currentRun.case_results.map((result, index) => <details className="case-card card" key={result.case_id ?? `${result.query}-${index}`}>
+            {(currentRun.case_results ?? []).map((result, index) => <details className="case-card card" key={result.case_id ?? `${result.query}-${index}`}>
               <summary><span>{result.query}</span><Icon icon={ChevronDown} /></summary>
               <div className="case-columns"><div><h3>纯向量检索</h3><JsonValue value={result.vector_only} /></div><div><h3>混合检索 + Rerank</h3><JsonValue value={result.hybrid_rerank} /></div></div>
             </details>)}
@@ -139,7 +151,7 @@ export function EvalTracePage() {
 
     {mode === 'traces' && <div className="trace-layout">
       <aside className="trace-list-panel card">
-        <label className="search-field"><Search size={17} /><input value={traceQuery} onChange={event => setTraceQuery(event.target.value)} placeholder="按 session_id 搜索" /><button aria-label="清空筛选" type="button" onClick={() => setTraceQuery('')}><X size={16} /></button></label>
+        <label className="search-field"><Icon icon={Search} size={17} /><input aria-label="按会话 ID 搜索" value={traceQuery} onChange={event => setTraceQuery(event.target.value)} placeholder="按会话 ID 搜索" /><button aria-label="清空筛选" type="button" onClick={() => setTraceQuery('')}><Icon icon={X} size={16} /></button></label>
         <div className="trace-list">
           {(traces.data ?? []).map(trace => <button className="trace-row" key={trace.id} type="button" aria-pressed={traceId === trace.id} onClick={() => setTraceId(trace.id)}>
             <span className="trace-row-top"><strong>{trace.query || '未命名问题'}</strong><small>{trace.status}</small></span>
@@ -152,7 +164,7 @@ export function EvalTracePage() {
       <section className="trace-detail-panel">
         {!traceId && <Empty icon={Activity} title="选择一条 Trace">查看完整的 Agent 调用时间线和检索分数。</Empty>}
         {traceDetail.data && <>
-          <div className="trace-summary card"><div><span className="eyebrow">Trace 回放</span><h2>{traceDetail.data.trace.query}</h2><p>{traceDetail.data.trace.final_answer}</p></div>
+          <div className="trace-summary card"><div><h2>{traceDetail.data.trace.query}</h2><p>{traceDetail.data.trace.final_answer}</p></div>
             <div className="trace-stats"><span><Clock3 size={16} />{traceDetail.data.trace.duration_ms} ms</span><span>Prompt {traceDetail.data.trace.prompt_tokens}</span><span>Completion {traceDetail.data.trace.completion_tokens}</span><strong>Total {traceDetail.data.trace.total_tokens} tokens</strong></div>
           </div>
           <section className="timeline"><h2>执行时间线</h2>
