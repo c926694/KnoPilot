@@ -79,34 +79,33 @@ flowchart TB
    - 支持导入评测测试集，批量对比“纯向量检索”与“混合检索 + Rerank”的 `Recall@K`、`MRR`、`NDCG` 与平均耗时。
    - 持久化记录对话级 `agent_traces` 与步骤级 `agent_trace_spans`（含每步耗时、Token 消耗、多路召回原始分数与 Rerank 前后名次变化），支持按 `session_id` 回放排查 Bad Case。
 
-7. **Apple Design 风格 Web 前端**
-   - 采用 React + TypeScript + Vite，严格区分 Liquid Glass 功能悬浮层与实色内容层，自动适配系统深浅色模式与宽/窄屏响应式布局，全量色彩对比度达到 WCAG AA `>= 4.5:1`。
+7. **极简翠绿工作台 Web 前端**
+   - 采用 React + TypeScript + Vite，提供浅色 / 深色 / 跟随系统三态主题切换、左侧一体化可折叠导航与历史会话栏、`⌘K` 全局快捷搜索、居中欢迎页与悬浮圆角输入区、知识库卡片网格与在线检索测试面板，以及运行时模型状态展示。
 
 ## 快速启动
 
-### 1. 启动基础设施（PostgreSQL + pgvector、Redis、MinIO）
+### 方式一：Docker Compose 一键启动全部 5 个容器
 
 ```bash
 cp .env.example .env
-docker compose up -d
+docker compose up -d --build
 ```
+
+该命令会自动构建并启动全部 5 个容器：`postgres`（PostgreSQL + pgvector）、`redis`、`minio`、`server`（Go 后端与内嵌异步 Worker，端口 `28080`）和 `web`（Nginx 托管前端与 API/SSE 反向代理，端口 `28173`）。
 
 可在 `.env` 中配置外部 OpenAI 兼容 LLM（例如 DeepSeek `OPENAI_BASE_URL=https://api.deepseek.com/v1`、`OPENAI_CHAT_MODEL=deepseek-chat`、`OPENAI_API_KEY=...`）、Embedding、Rerank、VLM 或 Web Search 服务；留空时系统自动使用内置确定性引擎完整运行全链路功能。
 
-### 2. 启动 Go 后端服务（默认端口 `28080`）
+### 方式二：宿主机本地开发模式
 
 ```bash
-go run ./cmd/server
-# 如需独立部署异步 Worker 进程：
-go run ./cmd/worker
-```
+# 1. 仅启动 3 个基础依赖容器
+make infra
 
-### 3. 启动 Web 前端（默认端口 `28173`）
+# 2. 启动 Go 后端（默认端口 28080）
+make server
 
-```bash
-cd web
-npm install
-npm run dev
+# 3. 启动 Web 前端热更新（默认端口 28173）
+cd web && npm ci && npm run dev
 ```
 
 打开浏览器访问 `http://127.0.0.1:28173`，使用默认账号 `admin`、密码 `admin` 登录。

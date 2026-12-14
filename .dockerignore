@@ -1,0 +1,17 @@
+.git
+.env
+.env.local
+.reference
+.scratch
+.orca-specs
+bin
+web/node_modules
+web/dist
+web/.vite
+*.db
+*.sqlite
+*.duckdb
+*.test
+*.out
+coverage.html
+.DS_Store

@@ -2,10 +2,13 @@
 
 WEB_DIR ?= web
 
-.PHONY: up down build server worker web test
+.PHONY: up infra down build server worker web test
 
 up:
-	docker compose up -d
+	docker compose up -d --build
+
+infra:
+	docker compose up -d postgres redis minio
 
 down:
 	docker compose down
