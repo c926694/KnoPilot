@@ -27,10 +27,12 @@ type SessionDetail struct {
 }
 
 type ChatInput struct {
-	Query           string   `json:"query"`
-	KBIDs           []string `json:"kb_ids"`
-	EnableWebSearch bool     `json:"enable_web_search"`
-	MaxSteps        int      `json:"max_steps"`
+	Query               string   `json:"query"`
+	KBIDs               []string `json:"kb_ids"`
+	EnableWebSearch     bool     `json:"enable_web_search"`
+	EnableSandbox       bool     `json:"enable_sandbox"`
+	EnableCollaboration bool     `json:"enable_collaboration"`
+	MaxSteps            int      `json:"max_steps"`
 }
 
 type ChatTurn struct {
@@ -200,7 +202,7 @@ func (s *ChatService) runTurn(ctx context.Context, turn ChatTurn, traceID string
 	}
 	return s.engine.Run(ctx, agent.RunInput{
 		Scope: tools.Scope{TenantID: session.TenantID, UserID: session.UserID, SessionID: session.ID, Knowledge: turn.knowledge,
-			EnableWebSearch: input.EnableWebSearch},
+			EnableWebSearch: input.EnableWebSearch, EnableSandbox: input.EnableSandbox, EnableCollaboration: input.EnableCollaboration},
 		TraceID: traceID, Query: input.Query, History: history, Summary: session.CompactionSummary,
 		CheckpointID: session.CompactedUntilMsgID, Memories: memories, MaxSteps: input.MaxSteps, Bus: bus,
 		Checkpoint: func(ctx context.Context, summary, previousID, throughID string) error {

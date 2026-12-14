@@ -6,6 +6,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/chenpeng/knopilot/internal/agent/collaboration"
 	"github.com/chenpeng/knopilot/internal/agent/compaction"
 	"github.com/chenpeng/knopilot/internal/agent/hitl"
 	"github.com/chenpeng/knopilot/internal/agent/tools"
@@ -83,6 +84,30 @@ type runState struct {
 }
 
 func (e *Engine) Run(ctx context.Context, input RunInput, providers llm.Providers) (RunResult, error) {
+	if !input.Scope.IsChild && input.Scope.EnableCollaboration && e.tools.Collab != nil {
+		kbIDs := make([]string, 0, len(input.Scope.Knowledge))
+		for _, kb := range input.Scope.Knowledge {
+			kbIDs = append(kbIDs, kb.ID)
+		}
+		groupID := input.TraceID
+		if groupID == "" {
+			groupID = input.Scope.SessionID
+		}
+		input.Scope.CollabScope = collaboration.Scope{
+			TenantID:        input.Scope.TenantID,
+			UserID:          input.Scope.UserID,
+			ParentSessionID: input.Scope.SessionID,
+			ParentTraceID:   input.TraceID,
+			GroupID:         groupID,
+			KBIDs:           kbIDs,
+			Bus:             input.Bus,
+		}
+		parentScope := input.Scope
+		parentMaxSteps := input.MaxSteps
+		input.Scope.ChildExecutor = func(childCtx context.Context, task collaboration.ChildTask) (collaboration.ChildResult, error) {
+			return e.runChild(childCtx, parentScope, task, parentMaxSteps, providers)
+		}
+	}
 	registry := e.tools.Registry(input.Scope)
 	provider := providers.Chat
 	var summarizer compaction.SummaryProvider
@@ -97,7 +122,7 @@ func (e *Engine) Run(ctx context.Context, input RunInput, providers llm.Provider
 		result:   RunResult{Steps: []AgentStep{}, Citations: []model.Citation{}}, summary: input.Summary,
 		checkpointSummary: input.Summary, checkpointID: input.CheckpointID,
 	}
-	state.messages = append(state.messages, runtimeMessage{Message: llm.Message{Role: "system", Content: systemPrompt(input.Scope.Knowledge, input.Memories)}})
+	state.messages = append(state.messages, runtimeMessage{Message: llm.Message{Role: "system", Content: systemPrompt(input.Scope, input.Memories)}})
 	for _, message := range input.History {
 		state.messages = append(state.messages, runtimeMessage{Message: llm.Message{Role: message.Role, Content: message.Content}, persistedID: message.ID})
 	}
@@ -150,6 +175,50 @@ func (s *runState) emit(ctx context.Context, name string, data any) error {
 
 func (s *runState) record(name string, data any) {
 	s.result.Steps = append(s.result.Steps, AgentStep{Type: name, Data: data})
+}
+
+func (e *Engine) runChild(ctx context.Context, parent tools.Scope, task collaboration.ChildTask, maxSteps int, providers llm.Providers) (collaboration.ChildResult, error) {
+	childScope := parent
+	childScope.IsChild = true
+	childScope.ChildName = task.TaskName
+	childScope.CollabScope = task.Scope
+	childScope.ChildExecutor = nil
+	// 子 Agent 拥有独立事件流，不向父 SSE 推送零散正文增量，仅通过协作事件同步进展。
+	childBus := event.NewEventBus(16)
+	defer childBus.Close()
+	query := task.Prompt
+	if task.Role != "" {
+		query = "你的角色：" + task.Role + "\n\n任务说明：\n" + query
+	}
+	if len(task.History) > 0 {
+		query = "过往协作上下文：\n" + strings.Join(task.History, "\n---\n") + "\n\n当前追问指令：\n" + query
+	}
+	if e.tools.Collab != nil {
+		if inbox, err := e.tools.Collab.Inbox(ctx, task); err == nil && len(inbox) > 0 {
+			notes := make([]string, 0, len(inbox))
+			for _, msg := range inbox {
+				notes = append(notes, msg.FromMember+": "+msg.Content)
+			}
+			query += "\n\n父 Agent 补充指导：\n" + strings.Join(notes, "\n")
+		}
+	}
+	childSteps := maxSteps
+	if childSteps <= 0 || childSteps > 6 {
+		childSteps = 6
+	}
+	res, err := e.Run(ctx, RunInput{
+		Scope:    childScope,
+		TraceID:  task.RunID,
+		Query:    query,
+		MaxSteps: childSteps,
+		Bus:      childBus,
+	}, providers)
+	return collaboration.ChildResult{
+		Summary:          strings.TrimSpace(res.Answer),
+		Iterations:       res.Iterations,
+		PromptTokens:     res.Usage.PromptTokens,
+		CompletionTokens: res.Usage.CompletionTokens,
+	}, err
 }
 
 var ErrStreamStalled = errors.New("模型输出超过空闲等待时间")

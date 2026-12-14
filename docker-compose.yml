@@ -68,6 +68,7 @@ services:
       MINIO_ACCESS_KEY: minioadmin
       MINIO_SECRET_KEY: minioadmin
       MINIO_BUCKET: knopilot-docs
+      SANDBOX_CONTAINER_MODE: "1"
     depends_on:
       postgres:
         condition: service_healthy

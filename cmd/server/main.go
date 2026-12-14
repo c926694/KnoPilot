@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/chenpeng/knopilot/internal/agent"
+	"github.com/chenpeng/knopilot/internal/agent/collaboration"
 	"github.com/chenpeng/knopilot/internal/agent/compaction"
 	"github.com/chenpeng/knopilot/internal/agent/hitl"
 	"github.com/chenpeng/knopilot/internal/agent/tools"
@@ -31,8 +32,10 @@ import (
 	"github.com/chenpeng/knopilot/internal/pkg/storage"
 	"github.com/chenpeng/knopilot/internal/repository"
 	"github.com/chenpeng/knopilot/internal/retrieval"
+	"github.com/chenpeng/knopilot/internal/sandbox"
 	"github.com/chenpeng/knopilot/internal/service"
 	"github.com/chenpeng/knopilot/internal/trace"
+	"github.com/chenpeng/knopilot/internal/wiki"
 	"github.com/chenpeng/knopilot/internal/worker"
 )
 
@@ -95,17 +98,23 @@ func run(ctx context.Context) error {
 	}
 	memories := memory.NewService(repository.NewMemoryRepository(pool), providers)
 	extraction := memory.NewWorker(cache, chats, memories)
+	sandboxMgr := sandbox.NewManager("", repository.NewSandboxRepository(pool))
+	wikiSvc := wiki.NewService(repository.NewWikiRepository(pool), kbs, documents, repository.NewUserRepository(pool))
+	collabRt := collaboration.NewRuntime(repository.NewCollabRepository(pool))
 	runtime := agent.NewEngine(tools.Dependencies{Search: engine, Documents: documents, Chunks: chunks, Objects: objects,
-		Editor: documentService, Memory: memories, Web: tools.NewWebSearch(tenants)}, broker, compaction.Settings{})
+		Editor: documentService, Memory: memories, Web: tools.NewWebSearch(tenants),
+		Sandbox: sandboxMgr, Wiki: wikiSvc, Collab: collabRt}, broker, compaction.Settings{})
 	chat := service.NewChatService(chats, kbs, providers, runtime, approvals, broker, memories, extraction)
 	mcpRepo := repository.NewMCPEndpointRepository(pool)
 	mcpSrv := mcpserver.NewServer(mcpRepo, kbs, documents, chunks, engine, cache)
 	evalSvc := eval.NewService(repository.NewEvalRepository(pool), kbs, engine)
+	benchmarkSvc := eval.NewBenchmarkService(knowledge, documentService, evalSvc, documents)
 	server := &http.Server{
 		Addr: net.JoinHostPort("", strconv.Itoa(cfg.ServerPort)),
 		Handler: handler.NewRouterWithAgent(pool, cache, jwt, accounts, knowledge, documentService, handler.AgentRoutes{
-			Chat: chat, Memory: memories, Trace: trace.NewService(repository.NewTraceRepository(pool)),
-			MCPRepo: mcpRepo, MCPServer: mcpSrv, Eval: evalSvc,
+			Chat: chat, Chats: chats, Memory: memories, Trace: trace.NewService(repository.NewTraceRepository(pool)),
+			MCPRepo: mcpRepo, MCPServer: mcpSrv, Eval: evalSvc, Benchmark: benchmarkSvc,
+			Sandbox: sandboxMgr, Wiki: wikiSvc, Collab: collabRt,
 		}),
 		ReadHeaderTimeout: 5 * time.Second,
 		IdleTimeout:       60 * time.Second,

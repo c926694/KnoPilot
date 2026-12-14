@@ -70,13 +70,16 @@ flowchart TB
    - **上下文压缩（Compaction）**：接近窗口阈值时保留完整近期回合（不拆散工具调用与返回配对），将早期历史压缩为结构化摘要并持久化会话检查点。
    - **流式 SSE 与人工确认（HITL）**：流式推送 `thinking`、`tool_call`、`tool_result`、`citation`、`compaction`、`hitl_request`、`hitl_resolved`、`answer_delta`、`done`；高风险修改工具通过数据库持久化 + 内存等待 + Redis Pub/Sub 挂起等待前端确认后恢复。
 
-5. **Agentic RAG 工具集、长期记忆与内置 MCP Server**
-   - 内置 8 项工具：`search_knowledge`、`list_documents`、`read_document`、`analyze_table`（纯 Go `modernc.org/sqlite` 嵌入式只读 SQLite + 原生 Authorizer 拦截写操作）、`web_search`、`memory_search`，以及需 HITL 审批的 `update_chunk_content`、`save_memory`。
+5. **Agentic RAG 工具集、Shell 沙箱、多 Agent 协作编排与内置 MCP Server**
+   - 知识与记忆工具：`search_knowledge`、`list_documents`、`read_document`、`analyze_table`（纯 Go `modernc.org/sqlite` 嵌入式只读 SQLite + 原生 Authorizer 拦截写操作）、`web_search`、`memory_search`，以及需 HITL 审批的 `update_chunk_content`、`save_memory`。
+   - **Shell 沙箱（`internal/sandbox/`）**：按 `(tenant_id, session_id)` 隔离会话工作目录，结合 `os.OpenRoot` 防符号链接穿越、命令黑名单校验、最小安全环境变量剥离服务端密钥、独立进程组超时终止与执行审计；提供 `shell_exec`、`sandbox_ls`、`sandbox_write`、`sandbox_edit`、`sandbox_diff` 5 项工具与前端可视化沙箱抽屉。
+   - **多 Agent 协作编排（`internal/agent/collaboration/`）**：主 Agent（`/root`）可异步派生最多 16 个子 Agent（组内并发上限 3、禁止嵌套派生、严格继承父会话知识库范围），支持双向信箱通信、多轮追问、超时等待与人工中止；提供 `spawn_agent`、`list_agents`、`send_message`、`followup_task`、`wait_agent`、`interrupt_agent` 6 项协作工具并实时通过 SSE 推送协作状态。
+   - **Wiki 协同（`internal/wiki/`）**：每个知识库内置结构化 Wiki 空间，支持多级目录、`[[slug|title]]` 双向链接与反向链接图谱、乐观锁版本号防覆盖冲突（HTTP 409）、历史快照回滚、自动断链巡检（Lint）与协同问题单管理，配套 6 项 Wiki Agent 工具。
    - 跨会话长期记忆支持会话结束后通过 Redis 异步提炼向量化存储，并可在前端管理界面检索、编辑与删除。
    - 基于 `mark3labs/mcp-go` 暴露无状态 Streamable HTTP MCP 端点 `/mcp/:endpointId`，支持独立 API Key 哈希校验、知识库授权范围、工具白名单与 Redis 每分钟限流。
 
-6. **离线评测与全链路 Trace 回放**
-   - 支持导入评测测试集，批量对比“纯向量检索”与“混合检索 + Rerank”的 `Recall@K`、`MRR`、`NDCG` 与平均耗时。
+6. **离线评测基准集与全链路 Trace 回放**
+   - 内置代表性企业语料（[testdata/enterprise/](testdata/enterprise)、[testdata/wiki/](testdata/wiki)、[testdata/formats/](testdata/formats)）与 12 题评测基准集（[enterprise_benchmark.json](testdata/eval/enterprise_benchmark.json)），支持前端与接口 `POST /api/v1/eval/datasets/seed-benchmark` 一键导入并对比“纯向量检索”与“混合检索 + Rerank”的 `Recall@K`、`MRR`、`NDCG` 与平均耗时。
    - 持久化记录对话级 `agent_traces` 与步骤级 `agent_trace_spans`（含每步耗时、Token 消耗、多路召回原始分数与 Rerank 前后名次变化），支持按 `session_id` 回放排查 Bad Case。
 
 7. **极简翠绿工作台 Web 前端**

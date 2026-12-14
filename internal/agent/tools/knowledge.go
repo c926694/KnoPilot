@@ -9,18 +9,27 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/chenpeng/knopilot/internal/agent/collaboration"
 	"github.com/chenpeng/knopilot/internal/memory"
 	"github.com/chenpeng/knopilot/internal/model"
 	"github.com/chenpeng/knopilot/internal/pkg/storage"
 	"github.com/chenpeng/knopilot/internal/pkg/textutil"
 	"github.com/chenpeng/knopilot/internal/repository"
 	"github.com/chenpeng/knopilot/internal/retrieval"
+	"github.com/chenpeng/knopilot/internal/sandbox"
+	"github.com/chenpeng/knopilot/internal/wiki"
 )
 
 type Scope struct {
 	TenantID, UserID, SessionID string
 	Knowledge                   []model.KnowledgeBase
 	EnableWebSearch             bool
+	EnableSandbox               bool
+	EnableCollaboration         bool
+	IsChild                     bool
+	ChildName                   string
+	CollabScope                 collaboration.Scope
+	ChildExecutor               collaboration.ChildExecutor
 }
 
 type ChunkEditor interface {
@@ -35,6 +44,9 @@ type Dependencies struct {
 	Editor    ChunkEditor
 	Memory    *memory.Service
 	Web       *WebSearch
+	Sandbox   *sandbox.Manager
+	Wiki      *wiki.Service
+	Collab    *collaboration.Runtime
 }
 
 type scopedTools struct {
@@ -74,6 +86,15 @@ func (d Dependencies) Registry(scope Scope) *ToolRegistry {
 	save.Concurrent, save.Approval = false, true
 	registry.RegisterTool(callable{update, t.update})
 	registry.RegisterTool(callable{save, t.saveMemory})
+	if d.Wiki != nil && len(t.kbIDs) > 0 {
+		RegisterWikiTools(registry, d.Wiki, scope.TenantID, scope.UserID, t.kbIDs)
+	}
+	if d.Sandbox != nil && scope.EnableSandbox {
+		RegisterSandboxTools(registry, d.Sandbox, scope.TenantID, scope.UserID, scope.SessionID)
+	}
+	if d.Collab != nil && scope.EnableCollaboration {
+		RegisterCollaborationTools(registry, d.Collab, scope.CollabScope, scope.ChildExecutor, scope.IsChild, scope.ChildName)
+	}
 	return registry
 }
 

@@ -11,6 +11,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"golang.org/x/sync/errgroup"
 
+	"github.com/chenpeng/knopilot/internal/agent/collaboration"
 	"github.com/chenpeng/knopilot/internal/agent/hitl"
 	"github.com/chenpeng/knopilot/internal/eval"
 	"github.com/chenpeng/knopilot/internal/mcpserver"
@@ -20,17 +21,24 @@ import (
 	"github.com/chenpeng/knopilot/internal/pkg/auth"
 	"github.com/chenpeng/knopilot/internal/pkg/redis"
 	"github.com/chenpeng/knopilot/internal/repository"
+	"github.com/chenpeng/knopilot/internal/sandbox"
 	"github.com/chenpeng/knopilot/internal/service"
 	"github.com/chenpeng/knopilot/internal/trace"
+	"github.com/chenpeng/knopilot/internal/wiki"
 )
 
 type AgentRoutes struct {
 	Chat      *service.ChatService
+	Chats     *repository.ChatRepository
 	Memory    *memory.Service
 	Trace     *trace.Service
 	MCPRepo   *repository.MCPEndpointRepository
 	MCPServer *mcpserver.Server
 	Eval      *eval.Service
+	Benchmark *eval.BenchmarkService
+	Sandbox   *sandbox.Manager
+	Wiki      *wiki.Service
+	Collab    *collaboration.Runtime
 }
 
 func NewRouter(pool *pgxpool.Pool, cache *redis.Client, jwt *auth.JWT, accounts *service.AuthService, knowledge *service.KnowledgeBaseService, documents ...*service.DocumentService) *gin.Engine {
@@ -49,6 +57,7 @@ func NewRouterWithAgent(pool *pgxpool.Pool, cache *redis.Client, jwt *auth.JWT, 
 func newRouter(pool *pgxpool.Pool, cache *redis.Client, jwt *auth.JWT, accounts *service.AuthService,
 	knowledge *service.KnowledgeBaseService, documents *service.DocumentService, routes *AgentRoutes) *gin.Engine {
 	router := gin.New()
+	router.UseRawPath = true
 	if err := router.SetTrustedProxies(nil); err != nil {
 		panic(err)
 	}
@@ -98,6 +107,18 @@ func newRouter(pool *pgxpool.Pool, cache *redis.Client, jwt *auth.JWT, accounts 
 		}
 		if routes.Eval != nil {
 			RegisterEvalRoutes(authenticated, routes.Eval)
+		}
+		if routes.Benchmark != nil {
+			RegisterBenchmarkRoute(authenticated, routes.Benchmark)
+		}
+		if routes.Sandbox != nil && routes.Chats != nil {
+			RegisterSandboxRoutes(authenticated, routes.Sandbox, routes.Chats)
+		}
+		if routes.Wiki != nil {
+			RegisterWikiRoutes(authenticated, routes.Wiki)
+		}
+		if routes.Collab != nil && routes.Chats != nil {
+			RegisterCollabRoutes(authenticated, routes.Collab, routes.Chats)
 		}
 	}
 	return router
