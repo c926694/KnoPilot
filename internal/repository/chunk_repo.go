@@ -36,6 +36,16 @@ func (r *ChunkRepository) List(ctx context.Context, tenantID, docID, chunkType s
 	return pgx.CollectRows(rows, pgx.RowToStructByNameLax[model.DocumentChunk])
 }
 
+func (r *ChunkRepository) ParentPages(ctx context.Context, tenantID, docID string, start, end int) ([]model.DocumentChunk, error) {
+	rows, err := r.pool.Query(ctx, `SELECT `+chunkColumns+` FROM document_chunks
+ WHERE tenant_id=$1 AND doc_id=$2 AND chunk_type='parent' AND page_num >= $3 AND page_num <= $4
+ ORDER BY start_offset, chunk_index`, tenantID, docID, start, end)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, pgx.RowToStructByNameLax[model.DocumentChunk])
+}
+
 func (r *ChunkRepository) GetVisible(ctx context.Context, tenantID, userID, id string) (model.DocumentChunk, error) {
 	rows, err := r.pool.Query(ctx, `SELECT `+chunkColumns+` FROM document_chunks
   WHERE tenant_id=$1 AND id=$2 AND (visibility='tenant' OR owner_user_id=$3)`, tenantID, id, userID)

@@ -5,11 +5,13 @@ import (
 	"log/slog"
 	"os"
 	"os/signal"
+	"sync"
 	"syscall"
 	"time"
 
 	"github.com/chenpeng/knopilot/internal/config"
 	"github.com/chenpeng/knopilot/internal/llm"
+	"github.com/chenpeng/knopilot/internal/memory"
 	"github.com/chenpeng/knopilot/internal/parser"
 	"github.com/chenpeng/knopilot/internal/pkg/db"
 	"github.com/chenpeng/knopilot/internal/pkg/redis"
@@ -52,7 +54,12 @@ func run(ctx context.Context) error {
 	providers := llm.NewProviderResolver(repository.NewTenantRepository(pool), cfg.EmbeddingDim)
 	ingest := worker.NewIngestWorker(worker.NewIngestQueue(cache), repository.NewDocumentRepository(pool),
 		repository.NewKnowledgeBaseRepository(pool), objects, parser.NewRegistry(), providers)
+	extraction := memory.NewWorker(cache, repository.NewChatRepository(pool),
+		memory.NewService(repository.NewMemoryRepository(pool), providers))
 	slog.Info("入库 Worker 已启动", "concurrency", worker.DefaultConcurrency)
-	ingest.Run(ctx, worker.DefaultConcurrency)
+	var background sync.WaitGroup
+	background.Go(func() { ingest.Run(ctx, worker.DefaultConcurrency) })
+	background.Go(func() { extraction.Run(ctx) })
+	background.Wait()
 	return nil
 }

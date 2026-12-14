@@ -10,12 +10,18 @@ import (
 	"os"
 	"os/signal"
 	"strconv"
+	"sync"
 	"syscall"
 	"time"
 
+	"github.com/chenpeng/knopilot/internal/agent"
+	"github.com/chenpeng/knopilot/internal/agent/compaction"
+	"github.com/chenpeng/knopilot/internal/agent/hitl"
+	"github.com/chenpeng/knopilot/internal/agent/tools"
 	"github.com/chenpeng/knopilot/internal/config"
 	"github.com/chenpeng/knopilot/internal/handler"
 	"github.com/chenpeng/knopilot/internal/llm"
+	"github.com/chenpeng/knopilot/internal/memory"
 	"github.com/chenpeng/knopilot/internal/parser"
 	"github.com/chenpeng/knopilot/internal/pkg/auth"
 	"github.com/chenpeng/knopilot/internal/pkg/db"
@@ -24,6 +30,7 @@ import (
 	"github.com/chenpeng/knopilot/internal/repository"
 	"github.com/chenpeng/knopilot/internal/retrieval"
 	"github.com/chenpeng/knopilot/internal/service"
+	"github.com/chenpeng/knopilot/internal/trace"
 	"github.com/chenpeng/knopilot/internal/worker"
 )
 
@@ -77,9 +84,22 @@ func run(ctx context.Context) error {
 	engine := retrieval.NewEngine(chunks, documents, kbs, providers)
 	knowledge := service.NewKnowledgeBaseService(kbs, objects)
 	documentService := service.NewDocumentService(documents, chunks, kbs, objects, queue, providers, engine)
+	chats := repository.NewChatRepository(pool)
+	approvals := repository.NewApprovalRepository(pool)
+	broker := hitl.NewBroker(approvals, cache)
+	if err := broker.Listen(ctx); err != nil {
+		return fmt.Errorf("启动审批通知订阅: %w", err)
+	}
+	memories := memory.NewService(repository.NewMemoryRepository(pool), providers)
+	extraction := memory.NewWorker(cache, chats, memories)
+	runtime := agent.NewEngine(tools.Dependencies{Search: engine, Documents: documents, Chunks: chunks, Objects: objects,
+		Editor: documentService, Memory: memories, Web: tools.NewWebSearch(repository.NewTenantRepository(pool))}, broker, compaction.Settings{})
+	chat := service.NewChatService(chats, kbs, providers, runtime, approvals, broker, memories, extraction)
 	server := &http.Server{
-		Addr:              net.JoinHostPort("", strconv.Itoa(cfg.ServerPort)),
-		Handler:           handler.NewRouter(pool, cache, jwt, accounts, knowledge, documentService),
+		Addr: net.JoinHostPort("", strconv.Itoa(cfg.ServerPort)),
+		Handler: handler.NewRouterWithAgent(pool, cache, jwt, accounts, knowledge, documentService, handler.AgentRoutes{
+			Chat: chat, Memory: memories, Trace: trace.NewService(repository.NewTraceRepository(pool)),
+		}),
 		ReadHeaderTimeout: 5 * time.Second,
 		IdleTimeout:       60 * time.Second,
 	}
@@ -89,14 +109,14 @@ func run(ctx context.Context) error {
 		return err
 	}
 	workerContext, stopWorker := context.WithCancel(context.WithoutCancel(ctx))
-	workerDone := make(chan struct{})
-	go func() {
-		defer close(workerDone)
+	var background sync.WaitGroup
+	background.Go(func() {
 		ingest.Run(workerContext, worker.DefaultConcurrency)
-	}()
+	})
+	background.Go(func() { extraction.Run(workerContext) })
 	defer func() {
 		stopWorker()
-		<-workerDone
+		background.Wait()
 	}()
 	slog.Info("HTTP 服务已启动", "addr", listener.Addr().String())
 	done := make(chan error, 1)

@@ -20,6 +20,8 @@ type ToolRegistry struct {
 	maxRunes int
 }
 
+var errTruncatedArgs = errors.New("tool arguments were truncated")
+
 // NewToolRegistry 创建空工具注册表。
 func NewToolRegistry() *ToolRegistry {
 	return &ToolRegistry{tools: make(map[string]Tool)}
@@ -93,21 +95,35 @@ func (r *ToolRegistry) ExecuteTool(ctx context.Context, name string, args json.R
 	if err != nil {
 		return &ToolResult{Success: false, Error: err.Error()}, err
 	}
+	prepared, err := PrepareArgs(tool, args)
+	if err != nil {
+		result := &ToolResult{Success: false, Error: err.Error()}
+		if errors.Is(err, errTruncatedArgs) {
+			return result, err
+		}
+		return result, nil
+	}
+	return r.ExecutePrepared(ctx, tool, prepared)
+}
+
+func PrepareArgs(tool Tool, args json.RawMessage) (json.RawMessage, error) {
+	repaired, truncated := RepairJSONDetail(string(args))
+	if truncated {
+		return nil, errTruncatedArgs
+	}
+	args = CastParams(json.RawMessage(repaired), tool.Parameters())
+	if validation := ValidateParams(args, tool.Parameters()); len(validation) > 0 {
+		return nil, errors.New(FormatValidationErrors(validation))
+	}
+	return args, nil
+}
+
+func (r *ToolRegistry) ExecutePrepared(ctx context.Context, tool Tool, args json.RawMessage) (*ToolResult, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
 	if err := ctx.Err(); err != nil {
 		return &ToolResult{Success: false, Error: err.Error()}, err
-	}
-	repaired, truncated := RepairJSONDetail(string(args))
-	if truncated {
-		err := errors.New("tool arguments were truncated")
-		return &ToolResult{Success: false, Error: err.Error()}, err
-	}
-	args = json.RawMessage(repaired)
-	args = CastParams(args, tool.Parameters())
-	if validation := ValidateParams(args, tool.Parameters()); len(validation) > 0 {
-		return &ToolResult{Success: false, Error: FormatValidationErrors(validation)}, nil
 	}
 	r.mu.RLock()
 	limit := r.maxRunes

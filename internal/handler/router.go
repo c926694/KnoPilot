@@ -7,17 +7,41 @@ import (
 	"time"
 
 	"github.com/gin-gonic/gin"
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"golang.org/x/sync/errgroup"
 
+	"github.com/chenpeng/knopilot/internal/agent/hitl"
+	"github.com/chenpeng/knopilot/internal/memory"
 	"github.com/chenpeng/knopilot/internal/middleware"
 	"github.com/chenpeng/knopilot/internal/parser"
 	"github.com/chenpeng/knopilot/internal/pkg/auth"
 	"github.com/chenpeng/knopilot/internal/pkg/redis"
 	"github.com/chenpeng/knopilot/internal/service"
+	"github.com/chenpeng/knopilot/internal/trace"
 )
 
+type AgentRoutes struct {
+	Chat   *service.ChatService
+	Memory *memory.Service
+	Trace  *trace.Service
+}
+
 func NewRouter(pool *pgxpool.Pool, cache *redis.Client, jwt *auth.JWT, accounts *service.AuthService, knowledge *service.KnowledgeBaseService, documents ...*service.DocumentService) *gin.Engine {
+	var documentService *service.DocumentService
+	if len(documents) > 0 {
+		documentService = documents[0]
+	}
+	return newRouter(pool, cache, jwt, accounts, knowledge, documentService, nil)
+}
+
+func NewRouterWithAgent(pool *pgxpool.Pool, cache *redis.Client, jwt *auth.JWT, accounts *service.AuthService,
+	knowledge *service.KnowledgeBaseService, documents *service.DocumentService, routes AgentRoutes) *gin.Engine {
+	return newRouter(pool, cache, jwt, accounts, knowledge, documents, &routes)
+}
+
+func newRouter(pool *pgxpool.Pool, cache *redis.Client, jwt *auth.JWT, accounts *service.AuthService,
+	knowledge *service.KnowledgeBaseService, documents *service.DocumentService, routes *AgentRoutes) *gin.Engine {
 	router := gin.New()
 	if err := router.SetTrustedProxies(nil); err != nil {
 		panic(err)
@@ -55,8 +79,13 @@ func NewRouter(pool *pgxpool.Pool, cache *redis.Client, jwt *auth.JWT, accounts 
 	authenticated.GET("/kbs/:kbId", kh.get)
 	authenticated.PUT("/kbs/:kbId", kh.update)
 	authenticated.DELETE("/kbs/:kbId", kh.delete)
-	if len(documents) > 0 {
-		documentHandler{service: documents[0], parsers: parser.NewRegistry()}.register(authenticated)
+	if documents != nil {
+		documentHandler{service: documents, parsers: parser.NewRegistry()}.register(authenticated)
+	}
+	if routes != nil {
+		chatHandler{service: routes.Chat}.register(authenticated)
+		memoryHandler{service: routes.Memory}.register(authenticated)
+		traceHandler{service: routes.Trace}.register(authenticated)
 	}
 	return router
 }
@@ -82,10 +111,12 @@ func respond(c *gin.Context, status int, data any, err error) {
 		status = http.StatusUnauthorized
 	case errors.Is(err, service.ErrUsernameTaken):
 		status = http.StatusConflict
-	case errors.Is(err, service.ErrDocumentConflict):
+	case errors.Is(err, service.ErrDocumentConflict), errors.Is(err, hitl.ErrApprovalResolved):
 		status = http.StatusConflict
-	case errors.Is(err, service.ErrNotFound):
+	case errors.Is(err, service.ErrNotFound), errors.Is(err, pgx.ErrNoRows), errors.Is(err, hitl.ErrApprovalNotFound):
 		status = http.StatusNotFound
+	case errors.Is(err, memory.ErrInvalidMemory):
+		status = http.StatusBadRequest
 	case errors.Is(err, service.ErrForbidden):
 		status = http.StatusForbidden
 	default:

@@ -17,10 +17,11 @@ type TenantReader interface {
 }
 
 type Providers struct {
-	Chat      ChatProvider
-	Embedding EmbeddingProvider
-	Rerank    RerankProvider
-	VLM       VLMParserProvider
+	Chat           ChatProvider
+	ChatConfigured bool
+	Embedding      EmbeddingProvider
+	Rerank         RerankProvider
+	VLM            VLMParserProvider
 }
 
 type ProviderResolver struct {
@@ -69,6 +70,7 @@ func (r *ProviderResolver) Resolve(ctx context.Context, tenantID, embeddingModel
 		base = "https://api.openai.com/v1"
 	}
 	if chatKey != "" {
+		providers.ChatConfigured = true
 		providers.Chat = httpProvider{client: r.client, url: strings.TrimRight(base, "/") + "/chat/completions",
 			key: chatKey, model: r.setting(cfg, "openai_chat_model", "gpt-4o-mini")}
 	}

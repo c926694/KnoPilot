@@ -9,6 +9,19 @@ import (
 	"github.com/chenpeng/knopilot/internal/model"
 )
 
+func (r *DocumentRepository) ListReady(ctx context.Context, tenantID string, kbIDs []string, keyword string) ([]model.Document, error) {
+	if len(kbIDs) == 0 {
+		return []model.Document{}, nil
+	}
+	rows, err := r.pool.Query(ctx, `SELECT `+documentColumns+` FROM documents
+ WHERE tenant_id=$1 AND kb_id=ANY($2) AND status='ready' AND strpos(lower(filename),lower($3))>0
+ ORDER BY filename, id`, tenantID, kbIDs, keyword)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, pgx.RowToStructByName[model.Document])
+}
+
 const documentColumns = `id, tenant_id, kb_id, uploader_user_id, filename, file_ext, mime_type,
  file_size, file_hash, storage_key, status, error_message, page_count, parent_chunk_count,
  child_chunk_count, summary, version, created_at, updated_at`

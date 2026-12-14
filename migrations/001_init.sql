@@ -436,3 +436,9 @@ CREATE INDEX IF NOT EXISTS idx_chunks_embedding ON document_chunks USING HNSW (e
 CREATE INDEX IF NOT EXISTS idx_memories_scope ON user_memories (tenant_id, user_id);
 CREATE INDEX IF NOT EXISTS idx_memories_tsv ON user_memories USING GIN (tsv);
 CREATE INDEX IF NOT EXISTS idx_memories_embedding ON user_memories USING HNSW (embedding vector_cosine_ops);
+CREATE INDEX IF NOT EXISTS idx_sessions_owner ON chat_sessions (tenant_id, user_id, updated_at DESC, id);
+CREATE INDEX IF NOT EXISTS idx_messages_session ON chat_messages (tenant_id, session_id, created_at, id);
+CREATE INDEX IF NOT EXISTS idx_approvals_owner ON agent_approvals (tenant_id, user_id, created_at DESC, id);
+CREATE INDEX IF NOT EXISTS idx_traces_owner ON agent_traces (tenant_id, user_id, created_at DESC, id);
+CREATE INDEX IF NOT EXISTS idx_traces_session ON agent_traces (tenant_id, user_id, session_id, created_at DESC, id);
+CREATE INDEX IF NOT EXISTS idx_trace_spans_trace ON agent_trace_spans (tenant_id, trace_id, seq);

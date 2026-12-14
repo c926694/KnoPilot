@@ -1,32 +1,36 @@
-// Package hitl 提供高风险 Agent 工具的人工审批等待器。
 package hitl
 
 import (
 	"context"
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"sync"
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 
 	"github.com/chenpeng/knopilot/internal/event"
 	"github.com/chenpeng/knopilot/internal/model"
+	"github.com/chenpeng/knopilot/internal/pkg/redis"
+	"github.com/chenpeng/knopilot/internal/repository"
 )
+
+const wakeChannel = "knopilot:hitl:wake"
 
 var (
 	ErrApprovalNotFound = errors.New("审批单不存在")
-	ErrApprovalResolved = errors.New("审批单已经处理")
+	ErrApprovalResolved = repository.ErrApprovalResolved
+	ErrRejected         = errors.New("审批被拒绝")
 )
 
-// ApprovalStore 持久化审批单。数据库适配器可以实现该接口。
 type ApprovalStore interface {
-	Create(ctx context.Context, approval model.AgentApproval) error
-	Get(ctx context.Context, id string) (model.AgentApproval, error)
-	Resolve(ctx context.Context, id, status, note, userID string) (model.AgentApproval, error)
+	Create(context.Context, model.AgentApproval) error
+	Get(ctx context.Context, tenantID, userID, id string) (model.AgentApproval, error)
+	Resolve(ctx context.Context, tenantID, userID, id, status, note string) (model.AgentApproval, error)
 }
 
-// Request 描述一次审批请求。
 type Request struct {
 	TenantID  string
 	UserID    string
@@ -36,34 +40,55 @@ type Request struct {
 	ToolArgs  json.RawMessage
 	Reason    string
 	Timeout   time.Duration
+	Bus       *event.EventBus
+	Record    func(string, any)
 }
 
-// Broker 协调审批单、事件总线和等待通道。
 type Broker struct {
 	store ApprovalStore
-	bus   *event.EventBus
+	cache *redis.Client
 	mu    sync.Mutex
-	wait  map[string]chan model.AgentApproval
+	wait  map[string]chan struct{}
 }
 
-// NewBroker 创建 Broker。store 可以为空，此时使用内存存储。
-func NewBroker(store ApprovalStore, bus *event.EventBus) *Broker {
-	return &Broker{store: store, bus: bus, wait: make(map[string]chan model.AgentApproval)}
+func NewBroker(store ApprovalStore, cache *redis.Client) *Broker {
+	return &Broker{store: store, cache: cache, wait: make(map[string]chan struct{})}
 }
 
-// RequestApproval 创建审批单并等待处理结果。
+func (b *Broker) Listen(ctx context.Context) error {
+	if b.cache == nil {
+		return nil
+	}
+	subscription := b.cache.Subscribe(ctx, wakeChannel)
+	if _, err := subscription.Receive(ctx); err != nil {
+		subscription.Close()
+		return err
+	}
+	go func() {
+		defer subscription.Close()
+		messages := subscription.Channel()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case message, ok := <-messages:
+				if !ok {
+					return
+				}
+				b.wake(message.Payload)
+			}
+		}
+	}()
+	return nil
+}
+
 func (b *Broker) RequestApproval(ctx context.Context, request Request) (model.AgentApproval, error) {
 	approval := model.AgentApproval{
 		ID: uuid.NewString(), TenantID: request.TenantID, UserID: request.UserID,
 		SessionID: request.SessionID, TraceID: request.TraceID, ToolName: request.ToolName,
 		ToolArgs: request.ToolArgs, Reason: request.Reason, Status: "pending", CreatedAt: time.Now(),
 	}
-	if b.store != nil {
-		if err := b.store.Create(ctx, approval); err != nil {
-			return model.AgentApproval{}, err
-		}
-	}
-	waiter := make(chan model.AgentApproval, 1)
+	waiter := make(chan struct{}, 1)
 	b.mu.Lock()
 	b.wait[approval.ID] = waiter
 	b.mu.Unlock()
@@ -72,71 +97,100 @@ func (b *Broker) RequestApproval(ctx context.Context, request Request) (model.Ag
 		delete(b.wait, approval.ID)
 		b.mu.Unlock()
 	}()
-	if b.bus != nil {
-		_ = b.bus.Emit(ctx, event.HITLRequest, approval)
+	if err := b.store.Create(ctx, approval); err != nil {
+		return model.AgentApproval{}, err
+	}
+	defer func() {
+		if approval.Status != "pending" {
+			return
+		}
+		cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
+		defer cancel()
+		if _, err := b.store.Resolve(cleanup, approval.TenantID, approval.UserID, approval.ID, "expired", "审批等待已结束"); err != nil &&
+			!errors.Is(err, ErrApprovalResolved) && !errors.Is(err, pgx.ErrNoRows) {
+			slog.ErrorContext(cleanup, "更新审批过期状态失败", "error", err)
+		}
+	}()
+	if err := request.emit(ctx, event.HITLRequest, map[string]any{
+		"approval_id": approval.ID, "tool_name": approval.ToolName, "args": approval.ToolArgs, "reason": approval.Reason,
+	}); err != nil {
+		return approval, err
 	}
 	timeout := request.Timeout
 	if timeout <= 0 {
 		timeout = 10 * time.Minute
 	}
-	timer := time.NewTimer(timeout)
-	defer timer.Stop()
-	select {
-	case resolved := <-waiter:
-		if b.bus != nil {
-			_ = b.bus.Emit(ctx, event.HITLResolved, resolved)
+	waitContext, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	// 通知连接重连期间，定期读取持久化的审批结果。
+	ticker := time.NewTicker(2 * time.Second)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-waitContext.Done():
+			return approval, waitContext.Err()
+		case <-waiter:
+		case <-ticker.C:
 		}
-		if resolved.Status != "approved" {
-			return resolved, errors.New("审批被拒绝")
+		resolved, err := b.store.Get(waitContext, approval.TenantID, approval.UserID, approval.ID)
+		if err != nil {
+			return approval, err
 		}
-		return resolved, nil
-	case <-timer.C:
-		return approval, context.DeadlineExceeded
-	case <-ctx.Done():
-		return approval, ctx.Err()
+		if resolved.Status == "pending" {
+			continue
+		}
+		approval = resolved
+		approved := approval.Status == "approved"
+		if err := request.emit(ctx, event.HITLResolved, map[string]any{
+			"approval_id": approval.ID, "approved": approved, "note": approval.DecisionNote,
+		}); err != nil {
+			return approval, err
+		}
+		if !approved {
+			return approval, ErrRejected
+		}
+		return approval, nil
 	}
 }
 
-// Resolve 处理审批结果并唤醒等待中的 Agent。
+func (r Request) emit(ctx context.Context, name string, data any) error {
+	if r.Record != nil {
+		r.Record(name, data)
+	}
+	if r.Bus == nil {
+		return nil
+	}
+	return r.Bus.Emit(ctx, name, data)
+}
+
 func (b *Broker) Resolve(ctx context.Context, approvalID, tenantID, userID string, approved bool, note string) (model.AgentApproval, error) {
 	status := "rejected"
 	if approved {
 		status = "approved"
 	}
-	var approval model.AgentApproval
-	var err error
-	if b.store != nil {
-		approval, err = b.store.Resolve(ctx, approvalID, status, note, userID)
-		if err != nil {
-			return model.AgentApproval{}, err
-		}
-	} else {
-		b.mu.Lock()
-		waiter, ok := b.wait[approvalID]
-		b.mu.Unlock()
-		if !ok {
-			return model.AgentApproval{}, ErrApprovalNotFound
-		}
-		approval = model.AgentApproval{ID: approvalID, TenantID: tenantID, UserID: userID, Status: status, DecisionNote: note, ResolvedBy: userID, ResolvedAt: ptrTime(time.Now())}
-		select {
-		case waiter <- approval:
-		default:
-			return model.AgentApproval{}, ErrApprovalResolved
-		}
-		return approval, nil
+	approval, err := b.store.Resolve(ctx, tenantID, userID, approvalID, status, note)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return approval, ErrApprovalNotFound
 	}
-	b.mu.Lock()
-	waiter, ok := b.wait[approvalID]
-	b.mu.Unlock()
-	if !ok {
-		return approval, nil
+	if err != nil {
+		return approval, err
 	}
-	select {
-	case waiter <- approval:
-	default:
-		return approval, ErrApprovalResolved
+	b.wake(approvalID)
+	if b.cache != nil {
+		if err := b.cache.Publish(ctx, wakeChannel, approvalID).Err(); err != nil {
+			slog.WarnContext(ctx, "发布审批通知失败", "approval_id", approvalID, "error", err)
+		}
 	}
 	return approval, nil
 }
 
-func ptrTime(value time.Time) *time.Time { return &value }
+func (b *Broker) wake(id string) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if waiter := b.wait[id]; waiter != nil {
+		select {
+		case waiter <- struct{}{}:
+		default:
+		}
+	}
+}

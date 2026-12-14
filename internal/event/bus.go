@@ -31,7 +31,18 @@ type Event struct {
 }
 
 type subscriber struct {
-	ch chan Event
+	ch     chan Event
+	done   chan struct{}
+	mu     sync.RWMutex
+	closed bool
+}
+
+func (s *subscriber) close() {
+	close(s.done)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.closed = true
+	close(s.ch)
 }
 
 // Subscription 持有一次订阅及其取消操作。
@@ -72,7 +83,7 @@ func (b *EventBus) Subscribe() *Subscription {
 		close(closed)
 		return &Subscription{Events: closed}
 	}
-	s := &subscriber{ch: make(chan Event, b.buffer)}
+	s := &subscriber{ch: make(chan Event, b.buffer), done: make(chan struct{})}
 	b.subscribers[s] = struct{}{}
 	var once sync.Once
 	return &Subscription{
@@ -83,7 +94,7 @@ func (b *EventBus) Subscribe() *Subscription {
 				defer b.mu.Unlock()
 				if _, ok := b.subscribers[s]; ok {
 					delete(b.subscribers, s)
-					close(s.ch)
+					s.close()
 				}
 			})
 		},
@@ -113,14 +124,16 @@ func (b *EventBus) Publish(ctx context.Context, ev Event) error {
 	return nil
 }
 
-func publishToSubscriber(ctx context.Context, subscriber *subscriber, ev Event) (err error) {
-	defer func() {
-		if recover() != nil {
-			err = nil
-		}
-	}()
+func publishToSubscriber(ctx context.Context, subscriber *subscriber, ev Event) error {
+	subscriber.mu.RLock()
+	defer subscriber.mu.RUnlock()
+	if subscriber.closed {
+		return nil
+	}
 	select {
 	case subscriber.ch <- ev:
+		return nil
+	case <-subscriber.done:
 		return nil
 	case <-ctx.Done():
 		return ctx.Err()
@@ -141,7 +154,7 @@ func (b *EventBus) Close() {
 	}
 	b.closed = true
 	for s := range b.subscribers {
-		close(s.ch)
+		s.close()
 		delete(b.subscribers, s)
 	}
 }
