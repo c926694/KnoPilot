@@ -151,7 +151,7 @@ func (s *runState) observeTool(ctx context.Context, iteration int, execution *to
 		}
 	}
 	observation := toolObservation{Success: result.Success, Output: result.Output, Error: result.Error, Data: map[string]any{}}
-	for _, key := range []string{"citations", "retry_recommended", "documents", "columns", "rows"} {
+	for _, key := range []string{"citations", "retry_recommended", "documents", "table_name", "columns", "rows"} {
 		if value, ok := result.Data[key]; ok {
 			observation.Data[key] = value
 		}

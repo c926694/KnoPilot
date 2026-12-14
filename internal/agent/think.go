@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/google/uuid"
 
@@ -49,7 +50,11 @@ func (s *runState) stream(ctx context.Context, iteration int, kind string, defin
 		}
 	}()
 
-	var content, reasoning strings.Builder
+	const toolPreambleBufferRunes = 120
+	answerStartLen := s.answer.Len()
+	bufferPreamble := len(definitions) > 0
+	streamedAnswer := false
+	var content, reasoning, pending strings.Builder
 	var usage llm.Usage
 	calls := make(map[int]llm.ToolCall)
 	onDelta := func(delta llm.ChatResponse) error {
@@ -78,8 +83,18 @@ func (s *runState) stream(ctx context.Context, iteration int, kind string, defin
 		if text := delta.Message.Content; text != "" {
 			content.WriteString(text)
 			if len(calls) == 0 {
-				s.answer.WriteString(text)
-				return s.emit(streamCtx, event.AnswerDelta, map[string]string{"delta": text})
+				if !bufferPreamble || streamedAnswer {
+					s.answer.WriteString(text)
+					return s.emit(streamCtx, event.AnswerDelta, map[string]string{"delta": text})
+				}
+				pending.WriteString(text)
+				if utf8.RuneCountInString(pending.String()) >= toolPreambleBufferRunes {
+					flushed := pending.String()
+					pending.Reset()
+					streamedAnswer = true
+					s.answer.WriteString(flushed)
+					return s.emit(streamCtx, event.AnswerDelta, map[string]string{"delta": flushed})
+				}
 			}
 		}
 		return streamCtx.Err()
@@ -113,11 +128,28 @@ func (s *runState) stream(ctx context.Context, iteration int, kind string, defin
 				call.Type = "function"
 			}
 		}
-		if content.Len() == 0 && len(reply.Message.ToolCalls) == 0 && reply.Message.Content != "" {
+		if content.Len() > 0 {
+			reply.Message.Content = content.String()
+		}
+		if len(reply.Message.ToolCalls) > 0 {
+			if s.answer.Len() > answerStartLen {
+				kept := s.answer.String()[:answerStartLen]
+				s.answer.Reset()
+				s.answer.WriteString(kept)
+			}
+			if trimmed := strings.TrimSpace(reply.Message.Content); trimmed != "" && reasoning.Len() == 0 && reply.Message.ReasoningContent == "" {
+				data := map[string]any{"iteration": iteration, "content": trimmed}
+				s.record(event.Thinking, data)
+				err = s.emit(streamCtx, event.Thinking, data)
+			}
+		} else if pending.Len() > 0 {
+			flushed := pending.String()
+			pending.Reset()
+			s.answer.WriteString(flushed)
+			err = s.emit(streamCtx, event.AnswerDelta, map[string]string{"delta": flushed})
+		} else if content.Len() == 0 && reply.Message.Content != "" {
 			s.answer.WriteString(reply.Message.Content)
 			err = s.emit(streamCtx, event.AnswerDelta, map[string]string{"delta": reply.Message.Content})
-		} else if content.Len() > 0 {
-			reply.Message.Content = content.String()
 		}
 	}
 	if reasoning.Len() > 0 {

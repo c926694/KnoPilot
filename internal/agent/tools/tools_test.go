@@ -3,6 +3,7 @@ package tools
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"strings"
 	"testing"
 	"unicode/utf8"
@@ -101,5 +102,28 @@ func TestToolRegistryFirstRegistrationAndCanonicalArgs(t *testing.T) {
 	}
 	if CanonicalArgs(json.RawMessage(`{"b":2,"a":1}`)) != CanonicalArgs(json.RawMessage(`{"a":1,"b":2}`)) {
 		t.Fatal("canonical arguments differ for equivalent objects")
+	}
+}
+
+func TestToolRegistryPreservesExecutionError(t *testing.T) {
+	registry := NewToolRegistry()
+	registry.RegisterTool(testTool{
+		BaseTool: NewBaseTool("fail", "fail", json.RawMessage(`{"type":"object"}`)),
+		run: func(context.Context, json.RawMessage) (*ToolResult, error) {
+			return nil, errors.New("SQL logic error: no such table: data")
+		},
+	})
+	result, err := registry.ExecuteTool(context.Background(), "fail", json.RawMessage(`{}`))
+	if err == nil || result == nil || result.Success || !strings.Contains(result.Error, "no such table") {
+		t.Fatalf("expected original error in ToolResult, got result=%+v err=%v", result, err)
+	}
+}
+
+func TestValidateReadQueryTrailingSemicolon(t *testing.T) {
+	if err := validateReadQuery("SELECT region, SUM(revenue) FROM dataset GROUP BY region;"); err != nil {
+		t.Fatalf("trailing semicolon should be allowed: %v", err)
+	}
+	if err := validateReadQuery("SELECT 1; SELECT 2"); err == nil {
+		t.Fatal("multi-statement query should be rejected")
 	}
 }

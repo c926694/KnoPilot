@@ -43,6 +43,7 @@ func (t scopedTools) analyze(ctx context.Context, raw json.RawMessage) (*ToolRes
 		return nil, err
 	}
 	if input.Action == "query" {
+		input.SQL = strings.TrimSuffix(strings.TrimSpace(input.SQL), ";")
 		if err := validateReadQuery(input.SQL); err != nil {
 			return nil, err
 		}
@@ -102,7 +103,7 @@ func (t scopedTools) analyze(ctx context.Context, raw json.RawMessage) (*ToolRes
 	if err != nil {
 		return nil, err
 	}
-	data := map[string]any{"columns": columns, "rows": rows}
+	data := map[string]any{"table_name": "dataset", "columns": columns, "rows": rows}
 	if input.Action == "schema" {
 		data["columns"] = table.columns
 	}
@@ -112,7 +113,7 @@ func (t scopedTools) analyze(ctx context.Context, raw json.RawMessage) (*ToolRes
 	}
 	data["citations"] = []model.Citation{{Index: 1, KBID: doc.KBID, KBName: t.kbNames[doc.KBID],
 		DocID: doc.ID, DocName: doc.Filename, Score: 1}}
-	return &ToolResult{Success: true, Output: fmt.Sprintf("[1] %s\n%s", doc.Filename, value), Data: data}, nil
+	return &ToolResult{Success: true, Output: fmt.Sprintf("[1] %s (table_name=dataset)\n%s", doc.Filename, value), Data: data}, nil
 }
 
 var sqlQuotedValue = regexp.MustCompile("'(?:''|[^'])*'|\"(?:\"\"|[^\"])*\"|`(?:``|[^`])*`|\\[[^\\]]*\\]")
@@ -120,6 +121,7 @@ var sqlWord = regexp.MustCompile(`[A-Za-z_][A-Za-z_0-9]*`)
 
 func validateReadQuery(statement string) error {
 	const message = "只允许单条 SELECT 或 WITH ... SELECT 查询"
+	statement = strings.TrimSuffix(strings.TrimSpace(statement), ";")
 	unquoted := sqlQuotedValue.ReplaceAllString(statement, " ")
 	if strings.ContainsAny(unquoted, ";'\x00\"`[]") || strings.Contains(unquoted, "--") ||
 		strings.Contains(unquoted, "/*") || strings.Contains(unquoted, "*/") {

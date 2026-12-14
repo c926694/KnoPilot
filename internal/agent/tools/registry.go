@@ -133,7 +133,11 @@ func (r *ToolRegistry) ExecutePrepared(ctx context.Context, tool Tool, args json
 	}
 	result, execErr := executeRecovered(ctx, tool, args)
 	if result == nil {
-		result = &ToolResult{Success: false, Error: "tool returned no result"}
+		errMsg := "tool returned no result"
+		if execErr != nil {
+			errMsg = execErr.Error()
+		}
+		result = &ToolResult{Success: false, Error: errMsg}
 	}
 	if execErr != nil {
 		result.Success = false
