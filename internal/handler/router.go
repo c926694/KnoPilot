@@ -12,19 +12,25 @@ import (
 	"golang.org/x/sync/errgroup"
 
 	"github.com/chenpeng/knopilot/internal/agent/hitl"
+	"github.com/chenpeng/knopilot/internal/eval"
+	"github.com/chenpeng/knopilot/internal/mcpserver"
 	"github.com/chenpeng/knopilot/internal/memory"
 	"github.com/chenpeng/knopilot/internal/middleware"
 	"github.com/chenpeng/knopilot/internal/parser"
 	"github.com/chenpeng/knopilot/internal/pkg/auth"
 	"github.com/chenpeng/knopilot/internal/pkg/redis"
+	"github.com/chenpeng/knopilot/internal/repository"
 	"github.com/chenpeng/knopilot/internal/service"
 	"github.com/chenpeng/knopilot/internal/trace"
 )
 
 type AgentRoutes struct {
-	Chat   *service.ChatService
-	Memory *memory.Service
-	Trace  *trace.Service
+	Chat      *service.ChatService
+	Memory    *memory.Service
+	Trace     *trace.Service
+	MCPRepo   *repository.MCPEndpointRepository
+	MCPServer *mcpserver.Server
+	Eval      *eval.Service
 }
 
 func NewRouter(pool *pgxpool.Pool, cache *redis.Client, jwt *auth.JWT, accounts *service.AuthService, knowledge *service.KnowledgeBaseService, documents ...*service.DocumentService) *gin.Engine {
@@ -86,6 +92,12 @@ func newRouter(pool *pgxpool.Pool, cache *redis.Client, jwt *auth.JWT, accounts 
 		chatHandler{service: routes.Chat}.register(authenticated)
 		memoryHandler{service: routes.Memory}.register(authenticated)
 		traceHandler{service: routes.Trace}.register(authenticated)
+		if routes.MCPRepo != nil && routes.MCPServer != nil {
+			RegisterMCPRoutes(router, authenticated, routes.MCPRepo, routes.MCPServer)
+		}
+		if routes.Eval != nil {
+			RegisterEvalRoutes(authenticated, routes.Eval)
+		}
 	}
 	return router
 }

@@ -19,8 +19,10 @@ import (
 	"github.com/chenpeng/knopilot/internal/agent/hitl"
 	"github.com/chenpeng/knopilot/internal/agent/tools"
 	"github.com/chenpeng/knopilot/internal/config"
+	"github.com/chenpeng/knopilot/internal/eval"
 	"github.com/chenpeng/knopilot/internal/handler"
 	"github.com/chenpeng/knopilot/internal/llm"
+	"github.com/chenpeng/knopilot/internal/mcpserver"
 	"github.com/chenpeng/knopilot/internal/memory"
 	"github.com/chenpeng/knopilot/internal/parser"
 	"github.com/chenpeng/knopilot/internal/pkg/auth"
@@ -95,10 +97,14 @@ func run(ctx context.Context) error {
 	runtime := agent.NewEngine(tools.Dependencies{Search: engine, Documents: documents, Chunks: chunks, Objects: objects,
 		Editor: documentService, Memory: memories, Web: tools.NewWebSearch(repository.NewTenantRepository(pool))}, broker, compaction.Settings{})
 	chat := service.NewChatService(chats, kbs, providers, runtime, approvals, broker, memories, extraction)
+	mcpRepo := repository.NewMCPEndpointRepository(pool)
+	mcpSrv := mcpserver.NewServer(mcpRepo, kbs, documents, chunks, engine, cache)
+	evalSvc := eval.NewService(repository.NewEvalRepository(pool), kbs, engine)
 	server := &http.Server{
 		Addr: net.JoinHostPort("", strconv.Itoa(cfg.ServerPort)),
 		Handler: handler.NewRouterWithAgent(pool, cache, jwt, accounts, knowledge, documentService, handler.AgentRoutes{
 			Chat: chat, Memory: memories, Trace: trace.NewService(repository.NewTraceRepository(pool)),
+			MCPRepo: mcpRepo, MCPServer: mcpSrv, Eval: evalSvc,
 		}),
 		ReadHeaderTimeout: 5 * time.Second,
 		IdleTimeout:       60 * time.Second,
