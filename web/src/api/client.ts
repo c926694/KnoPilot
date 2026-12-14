@@ -1,5 +1,5 @@
 import { EventSourceParserStream } from 'eventsource-parser/stream'
-import type { StreamEvent } from './types'
+import type { ChatStreamPayload, StreamEvent } from './types'
 
 const tokenKey = 'knopilot.session'
 const authChange = 'knopilot:auth-change'
@@ -73,12 +73,13 @@ export async function api<T = void>(path: string, options?: RequestOptions): Pro
 
 const eventTypes = new Set([
   'thinking', 'tool_call', 'tool_result', 'citation', 'compaction', 'hitl_request', 'hitl_resolved',
+  'agent_spawned', 'agent_status', 'agent_message', 'agent_completed',
   'answer_delta', 'done', 'error',
 ])
 
 export async function streamChat(
   sessionId: string,
-  body: { query: string; kb_ids: string[]; enable_web_search: boolean; max_steps: number },
+  body: ChatStreamPayload,
   signal: AbortSignal,
   onEvent: (event: StreamEvent) => void,
 ) {

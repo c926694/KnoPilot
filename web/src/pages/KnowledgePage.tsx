@@ -5,6 +5,7 @@ import { AlertCircle, ArrowLeft, Check, CircleDashed, FileText, LibraryBig, Load
 import { api } from '../api/client'
 import { useAction, useApi } from '../api/hooks'
 import type { Chunk, DocumentStatus, KnowledgeBase, KnowledgeConfig, KnowledgeDocument } from '../api/types'
+import { WikiWorkspace } from '../components/WikiWorkspace'
 import { RetrievalTest } from '../components/RetrievalTest'
 import { Button, ConfirmSheet, Empty, Field, Icon, IconButton, Notice, PageHeading, Segmented, Sheet, Toggle } from '../components/ui'
 import { useWorkspaceResources } from '../context/WorkspaceResources'
@@ -155,7 +156,7 @@ export function KnowledgePage() {
 }
 
 const detailTabs = [
-  ['documents', '文档管理'], ['retrieval', '检索测试'], ['config', '知识库配置'],
+  ['documents', '文档管理'], ['retrieval', '检索测试'], ['config', '知识库配置'], ['wiki', 'Wiki 协同'],
 ] as const
 
 function KnowledgeDetail({ item }: { item: KnowledgeBase }) {
@@ -182,6 +183,7 @@ function KnowledgeDetail({ item }: { item: KnowledgeBase }) {
     }} /></div>
     {tab === 'documents' && <DocumentManager docsPath={docsPath} documents={documents} refreshKnowledge={knowledge.refresh} />}
     {tab === 'retrieval' && <RetrievalTest knowledge={item} documents={documents.data ?? []} />}
+    {tab === 'wiki' && <WikiWorkspace key={item.id} kbId={item.id} documents={documents.data ?? []} />}
     {tab === 'config' && <section className="knowledge-config card"><KnowledgeForm item={item} onSaved={knowledge.refresh} /></section>}
   </>
 }

@@ -105,7 +105,30 @@ export interface Usage {
   total_tokens: number
 }
 
+export interface ChatStreamPayload {
+  query: string
+  kb_ids: string[]
+  enable_web_search: boolean
+  enable_sandbox?: boolean
+  enable_collaboration?: boolean
+  max_steps: number
+}
+
+interface AgentUpdate {
+  run_id: string
+  group_id: string
+  task_name: string
+  status: 'queued' | 'running' | 'succeeded' | 'failed' | 'interrupted'
+}
+
 export interface StreamPayloads {
+  agent_spawned: AgentUpdate & { role: string; prompt: string }
+  agent_status: AgentUpdate & { iterations?: number; error_message?: string }
+  agent_message: { id?: string; group_id: string; from_member: string; to_member: string; content: string; created_at?: string }
+  agent_completed: AgentUpdate & {
+    result_summary: string; error_message?: string; iterations: number; duration_ms: number
+    prompt_tokens?: number; completion_tokens?: number
+  }
   thinking: { iteration: number; content: string }
   tool_call: { iteration: number; call_id: string; tool_name: string; args: unknown }
   tool_result: { iteration: number; call_id: string; tool_name: string; success: boolean; duration_ms: number; output: unknown; data?: unknown }
@@ -275,4 +298,140 @@ export interface TraceDetail {
 
 export interface McpEndpointCreated extends McpEndpoint {
   api_key: string
+}
+
+export interface SandboxFileEntry {
+  path: string
+  is_dir: boolean
+  size: number
+  mod_time: string
+}
+
+export interface SandboxExecResult {
+  exit_code: number
+  stdout: string
+  stderr: string
+  duration_ms: number
+  status: 'ok' | 'blocked' | 'timeout' | 'error'
+  error_message?: string
+}
+
+export interface SandboxExecution extends Omit<SandboxExecResult, 'stdout' | 'stderr'> {
+  id: string
+  tenant_id: string
+  user_id: string
+  session_id: string
+  tool_name: string
+  command: string
+  work_dir: string
+  target_path: string
+  stdout_preview: string
+  stderr_preview: string
+  created_at: string
+}
+
+export interface CollabRun extends Omit<AgentUpdate, 'run_id'> {
+  id: string
+  tenant_id: string
+  user_id: string
+  parent_session_id: string
+  parent_trace_id: string
+  role: string
+  prompt: string
+  kb_ids: string[]
+  result_summary: string
+  error_message: string
+  iterations: number
+  prompt_tokens: number
+  completion_tokens: number
+  duration_ms: number
+  created_at: string
+  updated_at: string
+}
+
+export type CollabMessage = StreamPayloads['agent_message'] & {
+  id: string
+  tenant_id: string
+  parent_session_id: string
+  consumed: boolean
+  created_at: string
+}
+
+export interface CollabSnapshot {
+  runs: CollabRun[]
+  messages: CollabMessage[]
+}
+
+export interface WikiPage {
+  id: string
+  tenant_id: string
+  kb_id: string
+  slug: string
+  title: string
+  page_type: string
+  folder_path: string
+  status: string
+  summary: string
+  content: string
+  source_doc_ids: string[]
+  outbound_links: string[]
+  version: number
+  created_by: string
+  updated_by: string
+  created_at: string
+  updated_at: string
+}
+
+export interface WikiPageDetail {
+  page: WikiPage
+  backlinks: Pick<WikiPage, 'id' | 'slug' | 'title' | 'page_type'>[]
+  source_docs: { id: string; filename: string; status?: string }[]
+}
+
+export interface WikiRevision {
+  id: string
+  tenant_id: string
+  kb_id: string
+  page_id: string
+  version: number
+  title: string
+  content: string
+  change_summary: string
+  editor_id: string
+  editor_name: string
+  created_at: string
+}
+
+export interface WikiGraph {
+  nodes: Pick<WikiPage, 'id' | 'slug' | 'title' | 'page_type' | 'folder_path' | 'status'>[]
+  edges: { source_slug: string; target_slug: string; broken: boolean }[]
+}
+
+export interface WikiIssue {
+  id: string
+  tenant_id: string
+  kb_id: string
+  page_id: string
+  page_slug: string
+  issue_type: string
+  severity: string
+  title: string
+  description: string
+  status: string
+  resolution_note: string
+  created_by: string
+  created_at: string
+  updated_at: string
+}
+
+export interface WikiLintResult {
+  scanned: number
+  counts: Record<string, number>
+  issues: WikiIssue[]
+}
+
+export interface BenchmarkSeedResult {
+  kb: KnowledgeBase
+  documents: KnowledgeDocument[]
+  dataset: EvalDataset
 }

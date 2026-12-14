@@ -1,9 +1,9 @@
 import { useMemo, useState } from 'react'
 import type { FormEvent } from 'react'
-import { Activity, BarChart3, ChevronDown, Clock3, FileUp, GitBranch, Play, Plus, Search, X } from 'lucide-react'
+import { Activity, BarChart3, ChevronDown, Clock3, Download, FileUp, GitBranch, Play, Plus, Search, X } from 'lucide-react'
 import { api } from '../api/client'
 import { useAction, useApi } from '../api/hooks'
-import type { EvalCase, EvalDataset, EvalDatasetInput, EvalRun, Span, Trace, TraceDetail } from '../api/types'
+import type { BenchmarkSeedResult, EvalCase, EvalDataset, EvalDatasetInput, EvalRun, Span, Trace, TraceDetail } from '../api/types'
 import { Button, Disclosure, Empty, Field, Icon, Notice, PageHeading, Segmented, Sheet } from '../components/ui'
 import { useWorkspaceResources } from '../context/WorkspaceResources'
 
@@ -74,6 +74,7 @@ export function EvalTracePage() {
   const [traceQuery, setTraceQuery] = useState('')
   const [traceId, setTraceId] = useState('')
   const action = useAction()
+  const seed = useAction()
   const runs = useApi<EvalRun[]>('/eval/runs')
   const runPath = runId ? `/eval/runs/${encodeURIComponent(runId)}` : null
   const selectedRun = useApi<EvalRun>(runPath)
@@ -120,11 +121,19 @@ export function EvalTracePage() {
     {mode === 'evaluation' && <div className="eval-layout">
       <section className="eval-controls card">
         <div className="section-heading"><div><h2>评测数据集</h2><p>为知识库准备查询和期望命中内容</p></div><Button variant="secondary" icon={Plus} onClick={() => { action.clearError(); setCreateDataset(true) }}>导入或新建</Button></div>
+        <Button className="benchmark-import" icon={Download} disabled={action.busy || seed.busy} onClick={() => void seed.run(async () => {
+          const result = await api<BenchmarkSeedResult>('/eval/datasets/seed-benchmark', { method: 'POST' })
+          knowledge.refresh()
+          datasets.refresh()
+          setDatasetId(result.dataset.id)
+          setRunId('')
+        })}>{seed.busy ? '正在导入企业语料与评测集…' : '导入企业基准集'}</Button>
+        <Notice error>{seed.error}</Notice>
         <label className="field-label"><span>选择数据集</span><select value={datasetId} onChange={event => setDatasetId(event.target.value)}>
           <option value="">选择评测数据集</option>{(datasets.data ?? []).map(dataset => <option key={dataset.id} value={dataset.id}>{dataset.name} · {dataset.cases.length} 条用例</option>)}
         </select></label>
         {selectedDataset && <div className="dataset-summary"><strong>{selectedDataset.name}</strong><p>{selectedDataset.description || '暂无说明'}</p><small>{selectedDataset.cases.length} 条测试用例</small></div>}
-        <Button variant="primary" icon={Play} disabled={!datasetId || action.busy} onClick={() => void runEvaluation()}>运行批量评测</Button>
+        <Button variant="primary" icon={Play} disabled={!datasetId || action.busy || seed.busy} onClick={() => void runEvaluation()}>运行批量评测</Button>
         <div className="run-history"><h3>历史运行</h3>{(runs.data ?? []).map(run => <button className="run-row" key={run.id} type="button" aria-pressed={run.id === runId}
           onClick={() => setRunId(run.id)}><span><strong>{new Date(run.created_at).toLocaleString()}</strong><small>{run.status === 'completed' ? '已完成' : run.status === 'running' ? '运行中' : '失败'}</small></span><Icon icon={ChevronDown} /></button>)}
           {runs.data?.length === 0 && <p className="muted">尚无评测记录</p>}</div>

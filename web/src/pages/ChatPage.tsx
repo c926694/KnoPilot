@@ -6,12 +6,15 @@ import remarkGfm from 'remark-gfm'
 import { SKIP, visit } from 'unist-util-visit'
 import {
   ArrowRight, ArrowUp, BookOpen, Check, ChevronDown, ClipboardList, FileSearch, Globe2,
-  LibraryBig, Orbit, ScanSearch, Sparkles, Square, X,
+  LibraryBig, Network, Terminal, Orbit, ScanSearch, Sparkles, Square, X,
 } from 'lucide-react'
 import { api, errorMessage, streamChat } from '../api/client'
 import { useAction, useApi } from '../api/hooks'
 import type { AgentStep, ChatMessage, Citation, HitlRequest, KnowledgeBase, Session, SessionDetail } from '../api/types'
 import { Button, ChoiceList, Disclosure, Field, Icon, Json, Notice, Sheet } from '../components/ui'
+import { CollabPanel, combineAgents, type CollabEvent } from '../components/CollabPanel'
+import { SandboxDrawer } from '../components/SandboxDrawer'
+import type { CollabSnapshot } from '../api/types'
 import { useWorkspaceResources } from '../context/WorkspaceResources'
 
 const suggestions = [
@@ -116,8 +119,11 @@ function CitationDetails({ citation, onClose }: { citation: Citation; onClose: (
   </Sheet>
 }
 
-function Composer({ query, setQuery, knowledge, selectedIds, setScope, webSearch, setWebSearch, streaming, disabled, onSend, onStop }: {
+interface ToolOptions { sandbox: boolean; collaboration: boolean }
+
+function Composer({ query, setQuery, knowledge, selectedIds, setScope, webSearch, setWebSearch, tools, setTools, streaming, disabled, onSend, onStop }: {
   query: string; setQuery: (value: string) => void; knowledge: KnowledgeBase[]; selectedIds: string[]; setScope: (ids: string[]) => void
+  tools: ToolOptions; setTools: (tools: ToolOptions) => void
   webSearch: boolean; setWebSearch: (enabled: boolean) => void; streaming: boolean; disabled: boolean; onSend: () => void; onStop: () => void
 }) {
   const queryId = useId()
@@ -165,6 +171,9 @@ function Composer({ query, setQuery, knowledge, selectedIds, setScope, webSearch
         <button type="button" className={`composer-pill ${webSearch ? 'pill-active' : ''}`} aria-pressed={webSearch} onClick={() => setWebSearch(!webSearch)}>
           <Icon icon={Globe2} size={16} /><span>联网搜索</span>
         </button>
+        {([['sandbox', Terminal, 'Shell 沙箱'], ['collaboration', Network, '多 Agent 协作']] as const).map(([key, icon, label]) =>
+          <button key={key} type="button" className={'composer-pill' + (tools[key] ? ' pill-active' : '')} aria-pressed={tools[key]}
+            onClick={() => setTools({ ...tools, [key]: !tools[key] })}><Icon icon={icon} size={16} /><span>{label}</span></button>)}
       </div>
       {streaming ? <button type="button" className="send-button stop-button" aria-label="停止生成" title="停止生成" onClick={onStop}><Icon icon={Square} size={17} /></button>
         : <button type="submit" className="send-button" aria-label="发送" title="发送" disabled={disabled || !query.trim()}><Icon icon={ArrowUp} size={22} /></button>}
@@ -176,6 +185,7 @@ interface LiveTurn {
   sessionId?: string
   historyLength: number
   question: string
+  events: CollabEvent[]
   reply: ChatMessage
 }
 
@@ -194,6 +204,10 @@ export function ChatPage() {
   const selectedIds = sessionId ? (scope?.id === sessionId && scope ? scope.ids : currentDetail?.session.kb_ids ?? []) : newScope
   const scopeAction = useAction()
   const [webSearch, setWebSearch] = useState(false)
+  const [tools, setTools] = useState({ sandbox: true, collaboration: false })
+  const [drawer, setDrawer] = useState<'sandbox' | 'agents'>()
+  const agentsPath = sessionPath + '/agents'
+  const agents = useApi<CollabSnapshot>(sessionPath ? agentsPath : null, drawer === 'agents' ? 4000 : undefined)
   const [turn, setTurn] = useState<LiveTurn>()
   const [streaming, setStreaming] = useState(false)
   const [streamError, setStreamError] = useState('')
@@ -203,12 +217,15 @@ export function ChatPage() {
   const messagesEnd = useRef<HTMLDivElement>(null)
   const followStream = useRef(true)
   const activeTurn = turn?.sessionId === sessionId ? turn : undefined
+  const live = activeTurn?.events ?? []
+  const collaboration = combineAgents(live, agents.data)
   const history = currentDetail?.messages ?? []
   const waiting = Boolean(sessionId && detail.loading && !activeTurn && !currentDetail)
   const welcomeKey = sessionId ? undefined : locationKey
 
   useEffect(() => () => stream.current?.controller.abort(), [])
   useEffect(() => {
+    setDrawer(undefined)
     if (stream.current && stream.current.sessionId === sessionId && sessionId) return
     stream.current?.controller.abort()
     setQuery('')
@@ -245,7 +262,7 @@ export function ChatPage() {
     const run = { controller, sessionId }
     stream.current = run
     followStream.current = true
-    setTurn({ sessionId, historyLength: history.length, question: text, reply: {
+    setTurn({ sessionId, events: [], historyLength: history.length, question: text, reply: {
       id: 'pending-answer', role: 'assistant', content: '', agent_steps: [],
     } })
     try {
@@ -258,12 +275,16 @@ export function ChatPage() {
         navigate(`/chat/${encodeURIComponent(created.id)}`, { replace: true })
         sessions.refresh()
       }
-      await streamChat(run.sessionId, { query: text, kb_ids: selectedIds, enable_web_search: webSearch, max_steps: 8 }, controller.signal, event => {
+      await streamChat(run.sessionId, { query: text, kb_ids: selectedIds, enable_web_search: webSearch,
+        enable_sandbox: tools.sandbox, enable_collaboration: tools.collaboration, max_steps: 8 }, controller.signal, event => {
         if (event.type === 'error') return
         if (event.type === 'hitl_request') setHitl(event.data)
         if (event.type === 'hitl_resolved') setHitl(current => current?.approval_id === event.data.approval_id ? undefined : current)
         setTurn(current => {
           if (!current) return current
+          if (event.type === 'agent_spawned' || event.type === 'agent_status' || event.type === 'agent_message' || event.type === 'agent_completed') {
+            return { ...current, events: [...current.events, event] }
+          }
           const reply = current.reply
           if (event.type === 'answer_delta') return { ...current, reply: { ...reply, content: reply.content + event.data.delta } }
           if (event.type === 'citation') return { ...current, reply: { ...reply, citations: event.data.citations } }
@@ -281,6 +302,7 @@ export function ChatPage() {
       }
     } finally {
       if (run.sessionId) {
+        agents.refresh()
         try {
           const updated = await api<SessionDetail>(`/sessions/${encodeURIComponent(run.sessionId)}`)
           setSnapshot(updated)
@@ -311,7 +333,19 @@ export function ChatPage() {
   const title = sessions.data?.find(session => session.id === sessionId)?.title ?? currentDetail?.session.title
 
   return <section className={`chat-page ${welcome ? 'chat-start' : 'chat-thread'}`} aria-label="对话">
-    {!welcome && title && <header className="chat-title"><h1>{title}</h1></header>}
+    {sessionPath && <header className="chat-title"><h1>{title || '当前会话'}</h1>
+      <div className="chat-actions">
+        <Button variant="plain" icon={Terminal} onClick={() => setDrawer('sandbox')}>沙箱工作区</Button>
+        <Button variant="plain" icon={Network} onClick={() => setDrawer('agents')}>协作子 Agent
+          {!!collaboration.runs.length && <span className="extension-tag">{collaboration.runs.length}</span>}
+        </Button>
+      </div>
+    </header>}
+    {sessionPath && drawer === 'sandbox' && <SandboxDrawer path={sessionPath + '/sandbox'} onClose={() => setDrawer(undefined)} />}
+    {sessionPath && drawer === 'agents' && <Sheet drawer title="协作子 Agent" onClose={() => setDrawer(undefined)}>
+      <Notice error>{agents.error && '无法读取协作记录：' + agents.error}</Notice>
+      {agents.loading ? '正在读取协作记录…' : <CollabPanel path={agentsPath} data={collaboration} refresh={agents.refresh} />}
+    </Sheet>}
     <div className="chat-main">
       {welcome ? <div className="welcome-content">
         <span className="welcome-mark"><Icon icon={Orbit} size={32} /></span>
@@ -334,6 +368,7 @@ export function ChatPage() {
             {message.role === 'assistant' && <div className="message-author"><span className="message-avatar"><Icon icon={Orbit} size={17} /></span>KnoPilot</div>}
             <div className="message-content">
               {message.role === 'assistant' && <AgentSteps steps={message.agent_steps ?? []} />}
+              {message === activeTurn?.reply && live.length > 0 && <CollabPanel path={agentsPath} data={combineAgents(live)} refresh={agents.refresh} />}
               <div className="markdown-body">
                 {message.role === 'user' ? message.content : <MessageBody content={message.content} citations={message.citations ?? []} onCitation={setCitation} />}
                 {message.id === 'pending-answer' && streaming && !message.content && <span className="typing-indicator" role="status"><i />正在处理</span>}
@@ -346,7 +381,7 @@ export function ChatPage() {
       <div className="composer-wrap">
         <Notice error>{streamError || detail.error || knowledge.error || scopeAction.error}</Notice>
         <Composer query={query} setQuery={setQuery} knowledge={knowledge.data ?? []} selectedIds={selectedIds} setScope={updateScope}
-          webSearch={webSearch} setWebSearch={setWebSearch} streaming={streaming} disabled={waiting || Boolean(detail.error) || scopeAction.busy}
+          tools={tools} setTools={setTools} webSearch={webSearch} setWebSearch={setWebSearch} streaming={streaming} disabled={waiting || Boolean(detail.error) || scopeAction.busy}
           onSend={() => void sendMessage(query.trim())} onStop={() => stream.current?.controller.abort()} />
       </div>
     </div>
