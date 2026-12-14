@@ -142,7 +142,7 @@ func (e *Engine) run(ctx context.Context, state *runState, maxSteps int) error {
 }
 
 func (s *runState) emit(ctx context.Context, name string, data any) error {
-	if name != event.AnswerDelta && name != event.Thinking {
+	if name != event.AnswerDelta && name != event.Thinking && name != event.Citation {
 		s.record(name, data)
 	}
 	return s.input.Bus.Emit(ctx, name, data)

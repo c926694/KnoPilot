@@ -8,12 +8,15 @@ import { useApi } from '../api/hooks'
 import type { AgentStep, ChatMessage, Citation, HitlRequest, KnowledgeBase, Session, SessionDetail, StreamEvent } from '../api/types'
 import { Button, ChoiceList, ConfirmSheet, Disclosure, Empty, Icon, IconButton, Json, Notice, Toggle } from '../components/ui'
 
+const visibleStepTypes = new Set(['thinking', 'tool_call', 'tool_result', 'compaction', 'hitl_request', 'hitl_resolved'])
+
 function stepTitle(step: AgentStep) {
   if (step.type === 'thinking') return `推理 · 第 ${step.data.iteration} 轮`
   if (step.type === 'tool_call') return `工具调用 · ${step.data.tool_name}`
   if (step.type === 'tool_result') return `工具结果 · ${step.data.tool_name}`
   if (step.type === 'compaction') return `上下文压缩 · 第 ${step.data.round} 轮`
-  return step.type === 'hitl_request' ? `等待人工确认 · ${step.data.tool_name}` : '人工确认已处理'
+  if (step.type === 'hitl_request') return `等待人工确认 · ${step.data.tool_name}`
+  return '人工确认已处理'
 }
 
 function StepContent({ step }: { step: AgentStep }) {
@@ -26,14 +29,16 @@ function StepContent({ step }: { step: AgentStep }) {
   </div>
   if (step.type === 'compaction') return <div className="step-detail"><p>{step.data.summary}</p><small>上下文 Token {step.data.tokens_before} → {step.data.tokens_after} · 消息 {step.data.messages_before} → {step.data.messages_after}</small></div>
   if (step.type === 'hitl_request') return <p>需要确认后继续执行 {step.data.tool_name}。</p>
-  return <p>{step.data.approved ? '已批准' : '已拒绝'} · {step.data.note}</p>
+  if (step.type === 'hitl_resolved') return <p>{step.data.approved ? '已批准' : '已拒绝'}{step.data.note ? ` · ${step.data.note}` : ''}</p>
+  return null
 }
 
 function AgentSteps({ steps }: { steps: AgentStep[] }) {
-  if (steps.length === 0) return null
+  const validSteps = steps.filter(step => visibleStepTypes.has(step.type))
+  if (validSteps.length === 0) return null
   return <details className="agent-steps" open>
-    <summary><Icon icon={Sparkles} size={16} /><span>Agent 推理过程</span><small>{steps.length} 步</small><Icon icon={ChevronDown} size={16} className="disclosure-arrow" /></summary>
-    <div className="agent-step-list">{steps.map((step, index) => <article className="agent-step" key={`${step.type}-${index}`}>
+    <summary><Icon icon={Sparkles} size={16} /><span>Agent 推理过程</span><small>{validSteps.length} 步</small><Icon icon={ChevronDown} size={16} className="disclosure-arrow" /></summary>
+    <div className="agent-step-list">{validSteps.map((step, index) => <article className="agent-step" key={`${step.type}-${index}`}>
       <div className="agent-step-heading"><span className={`step-dot step-${step.type}`} /><strong>{stepTitle(step)}</strong>
         {step.type === 'tool_result' && <small>{step.data.duration_ms} ms</small>}</div>
       <StepContent step={step} />
@@ -45,14 +50,14 @@ function MessageBody({ content, citations, onCitation }: {
   content: string; citations: Citation[]; onCitation: (citation: Citation) => void
 }) {
   const citationMap = useMemo(() => new Map(citations.map(citation => [citation.index, citation])), [citations])
-  const markdown = content.replace(/(^|[^\w\]])\[(\d+)\](?!\()/g, '$1[$2](citation:$2)')
+  const markdown = content.replace(/(^|[^\w\]])\[(\d+)\](?!\()/g, '$1[$2](#citation-$2)')
   return <ReactMarkdown remarkPlugins={[remarkGfm]} components={{
     a: ({ href, children }) => {
-      if (href?.startsWith('citation:')) {
-        const citation = citationMap.get(Number(href.slice('citation:'.length)))
-        return citation ? <button type="button" className="citation-chip" onClick={() => onCitation(citation)}>{children}</button> : <span>{children}</span>
+      if (href?.startsWith('#citation-')) {
+        const citation = citationMap.get(Number(href.slice('#citation-'.length)))
+        return citation ? <button type="button" className="citation-chip" onClick={() => onCitation(citation)}>[{children}]</button> : <span>[{children}]</span>
       }
-      return <a href={href}>{children}</a>
+      return <a href={href} target="_blank" rel="noreferrer">{children}</a>
     },
   }}>{markdown}</ReactMarkdown>
 }
