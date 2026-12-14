@@ -16,6 +16,22 @@
 | `GET` | `/api/v1/auth/me` | 获取当前登录用户与租户信息 |
 | `GET` | `/api/v1/tenant/settings` | 获取当前租户外部模型配置（API Key 脱敏返回） |
 | `PUT` | `/api/v1/tenant/settings` | 更新当前租户外部模型配置（LLM / Embedding / Rerank / VLM / WebSearch） |
+| `GET` | `/api/v1/tenant/runtime-status` | 获取当前租户生效的模型配置状态 |
+
+运行时状态接口适用于当前租户内的所有已认证用户。响应为 `{"data": {...}}`，其中 `data` 包含以下字段。配置状态根据租户设置和服务启动时的环境变量计算，接口无需连接外部服务。
+
+| 字段 | 类型 | 说明 |
+| --- | --- | --- |
+| `chat_configured` | boolean | 是否配置外部 Chat 服务 |
+| `chat_source` | string | 外部服务凭据来自 `tenant` 或 `env`，使用本地处理流程时为 `local` |
+| `chat_model` | string | 生效的外部 Chat 模型，使用本地处理流程时为空字符串 |
+| `chat_base_url` | string | 生效的外部 Chat 地址，省略 URL 的用户信息、查询参数和片段，使用本地处理流程时为空字符串 |
+| `embedding_mode` | string | `remote` 表示外部 Embedding，`local` 表示本地 Embedding |
+| `embedding_model` | string | 租户默认 Embedding 模型，本地模式为 `local-hash-384` |
+| `rerank_configured` | boolean | 是否同时配置有效的外部 Rerank 地址和凭据 |
+| `rerank_source` | string | 外部服务凭据来自 `tenant` 或 `env`，使用本地重排时为 `local` |
+| `vlm_configured` | boolean | 是否配置 VLM 服务地址 |
+| `web_search_configured` | boolean | 是否设置租户网页搜索 API Key 或环境变量 `WEB_SEARCH_API_KEY`，本地仍可使用内置公开搜索 |
 
 ## 2. 知识库与文档管理接口
 
@@ -60,6 +76,8 @@ Rerank 默认使用 Cohere 和 Jina 格式。使用 Hugging Face Text Embeddings
 | `GET` | `/api/v1/agent/approvals` | 列出当前用户待处理与历史 HITL 审批请求 |
 | `POST` | `/api/v1/agent/approvals/:approvalId/resolve` | 批准或拒绝高风险工具调用（请求体：`{"approved": true, "note": "..."}`），唤醒挂起中的 Agent |
 
+首次发送问题后，系统用问题内容命名标题为空、`新对话` 或 `新会话` 的会话。自动标题合并连续空白并保留前 24 个字符。
+
 ### SSE 事件格式
 每条事件采用标准 SSE 格式：`event: <type>\ndata: <json>\n\n`：
 - `event: thinking` -> `{"iteration": 1, "content": "..."}`
@@ -72,6 +90,8 @@ Rerank 默认使用 Cohere 和 Jina 格式。使用 Hugging Face Text Embeddings
 - `event: answer_delta` -> `{"delta": "..."}`
 - `event: done` -> `{"message_id": "...", "trace_id": "...", "citations": [...], "usage": {"prompt_tokens": 500, "completion_tokens": 200, "total_tokens": 700}}`
 - `event: error` -> `{"message": "..."}`
+
+表格引用的 `snippet` 包含只读查询、列名及前四条结果，或 `dataset` 的字段类型与前三条样例。摘要最多包含 400 个字符。
 
 ## 4. 跨会话长期记忆接口
 

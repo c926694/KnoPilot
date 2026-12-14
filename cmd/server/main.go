@@ -71,7 +71,9 @@ func run(ctx context.Context) error {
 	}
 
 	jwt := auth.NewJWT(cfg.JWTSecret, 24*time.Hour)
-	accounts := service.NewAuthService(pool, jwt)
+	tenants := repository.NewTenantRepository(pool)
+	providers := llm.NewProviderResolver(tenants, cfg.EmbeddingDim)
+	accounts := service.NewAuthService(pool, jwt, providers)
 	if err := accounts.SeedDefaultAdmin(startup); err != nil {
 		return fmt.Errorf("初始化默认管理员: %w", err)
 	}
@@ -80,7 +82,6 @@ func run(ctx context.Context) error {
 	kbs := repository.NewKnowledgeBaseRepository(pool)
 	documents := repository.NewDocumentRepository(pool)
 	chunks := repository.NewChunkRepository(pool)
-	providers := llm.NewProviderResolver(repository.NewTenantRepository(pool), cfg.EmbeddingDim)
 	queue := worker.NewIngestQueue(cache)
 	ingest := worker.NewIngestWorker(queue, documents, kbs, objects, parser.NewRegistry(), providers)
 	engine := retrieval.NewEngine(chunks, documents, kbs, providers)
@@ -95,7 +96,7 @@ func run(ctx context.Context) error {
 	memories := memory.NewService(repository.NewMemoryRepository(pool), providers)
 	extraction := memory.NewWorker(cache, chats, memories)
 	runtime := agent.NewEngine(tools.Dependencies{Search: engine, Documents: documents, Chunks: chunks, Objects: objects,
-		Editor: documentService, Memory: memories, Web: tools.NewWebSearch(repository.NewTenantRepository(pool))}, broker, compaction.Settings{})
+		Editor: documentService, Memory: memories, Web: tools.NewWebSearch(tenants)}, broker, compaction.Settings{})
 	chat := service.NewChatService(chats, kbs, providers, runtime, approvals, broker, memories, extraction)
 	mcpRepo := repository.NewMCPEndpointRepository(pool)
 	mcpSrv := mcpserver.NewServer(mcpRepo, kbs, documents, chunks, engine, cache)

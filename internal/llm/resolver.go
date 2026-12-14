@@ -24,6 +24,19 @@ type Providers struct {
 	VLM            VLMParserProvider
 }
 
+type RuntimeStatus struct {
+	ChatConfigured      bool   `json:"chat_configured"`
+	ChatSource          string `json:"chat_source"`
+	ChatModel           string `json:"chat_model"`
+	ChatBaseURL         string `json:"chat_base_url"`
+	EmbeddingMode       string `json:"embedding_mode"`
+	EmbeddingModel      string `json:"embedding_model"`
+	RerankConfigured    bool   `json:"rerank_configured"`
+	RerankSource        string `json:"rerank_source"`
+	VLMConfigured       bool   `json:"vlm_configured"`
+	WebSearchConfigured bool   `json:"web_search_configured"`
+}
+
 type ProviderResolver struct {
 	tenants     TenantReader
 	client      *http.Client
@@ -39,7 +52,7 @@ func NewProviderResolver(tenants TenantReader, embeddingDim int) *ProviderResolv
 	for _, key := range []string{
 		"openai_api_key", "openai_base_url", "openai_chat_model", "embedding_api_key", "embedding_api_url",
 		"embedding_model", "rerank_api_key", "rerank_api_url", "rerank_model", "rerank_api_format",
-		"vlm_api_key", "vlm_api_url", "vlm_model",
+		"vlm_api_key", "vlm_api_url", "vlm_model", "web_search_api_key",
 	} {
 		environment[key] = strings.TrimSpace(os.Getenv(strings.ToUpper(key)))
 	}
@@ -54,12 +67,38 @@ func (r *ProviderResolver) Resolve(ctx context.Context, tenantID, embeddingModel
 	if err != nil {
 		return Providers{}, err
 	}
-	cfg := tenant.ModelConfig
+	providers, _ := r.resolve(tenant.ModelConfig, embeddingModel)
+	return providers, nil
+}
+
+func (r *ProviderResolver) Inspect(ctx context.Context, tenantID string) (RuntimeStatus, error) {
+	tenant, err := r.tenants.Get(ctx, tenantID)
+	if err != nil {
+		return RuntimeStatus{}, err
+	}
+	// 使用与模型调用相同的配置分支，报告租户级别的默认模型。
+	_, status := r.resolve(tenant.ModelConfig, "")
+	return status, nil
+}
+
+func (r *ProviderResolver) resolve(cfg model.ModelConfig, embeddingModel string) (Providers, RuntimeStatus) {
+	const localEmbeddingModel = "local-hash-384"
 	providers := Providers{
 		Chat:      unavailableChat{},
 		Embedding: LocalHashEmbedder{Dimension: r.dimension},
 		Rerank:    LocalFeatureReranker{},
 	}
+	status := RuntimeStatus{
+		ChatSource:     "local",
+		EmbeddingMode:  "local",
+		EmbeddingModel: localEmbeddingModel,
+		RerankSource:   "local",
+	}
+	webSearchKey := strings.TrimSpace(cfg["web_search_api_key"])
+	if strings.TrimSpace(cfg["web_search_api_url"]) == "" && strings.TrimSpace(cfg["web_search_provider"]) == "" && webSearchKey == "" {
+		webSearchKey = r.environment["web_search_api_key"]
+	}
+	status.WebSearchConfigured = webSearchKey != ""
 	if r.dimension != StorageEmbeddingDim {
 		providers.Embedding = storageEmbedder{providers.Embedding}
 	}
@@ -70,15 +109,19 @@ func (r *ProviderResolver) Resolve(ctx context.Context, tenantID, embeddingModel
 		base = "https://api.openai.com/v1"
 	}
 	if chatKey != "" {
-		providers.ChatConfigured = true
+		status.ChatConfigured = true
+		status.ChatSource = credentialSource(cfg, "openai_api_key")
+		status.ChatModel = r.setting(cfg, "openai_chat_model", "gpt-4o-mini")
+		status.ChatBaseURL = publicBaseURL(base)
+		providers.ChatConfigured = status.ChatConfigured
 		providers.Chat = httpProvider{client: r.client, url: strings.TrimRight(base, "/") + "/chat/completions",
-			key: chatKey, model: r.setting(cfg, "openai_chat_model", "gpt-4o-mini")}
+			key: chatKey, model: status.ChatModel}
 	}
 
 	const defaultEmbeddingModel = "text-embedding-3-small"
 	embedURL, embedKey := r.endpoint(cfg, "embedding_api_url", "embedding_api_key")
 	explicitModel := r.setting(cfg, "embedding_model", "")
-	if embeddingModel != "" && embeddingModel != "local-hash-384" {
+	if embeddingModel != "" && embeddingModel != localEmbeddingModel {
 		explicitModel = embeddingModel
 	}
 	if embedURL == "" && embedKey == "" {
@@ -100,6 +143,7 @@ func (r *ProviderResolver) Resolve(ctx context.Context, tenantID, embeddingModel
 		if name == "" {
 			name = defaultEmbeddingModel
 		}
+		status.EmbeddingMode, status.EmbeddingModel = "remote", name
 		providers.Embedding = httpProvider{client: r.client, url: embedURL, key: embedKey, model: name, dimension: r.dimension}
 		if r.dimension != StorageEmbeddingDim {
 			providers.Embedding = storageEmbedder{providers.Embedding}
@@ -108,14 +152,36 @@ func (r *ProviderResolver) Resolve(ctx context.Context, tenantID, embeddingModel
 
 	rerankURL, rerankKey := r.endpoint(cfg, "rerank_api_url", "rerank_api_key")
 	if rerankURL != "" && rerankKey != "" {
+		status.RerankConfigured = true
+		status.RerankSource = credentialSource(cfg, "rerank_api_key")
 		providers.Rerank = httpProvider{client: r.client, url: endpointPath(rerankURL, "rerank"), key: rerankKey,
 			model: r.setting(cfg, "rerank_model", ""), rerankFormat: r.setting(cfg, "rerank_api_format", "compatible")}
 	}
 	vlmURL, vlmKey := r.endpoint(cfg, "vlm_api_url", "vlm_api_key")
 	if vlmURL != "" {
+		status.VLMConfigured = true
 		providers.VLM = httpProvider{client: r.client, url: vlmURL, key: vlmKey, model: r.setting(cfg, "vlm_model", "")}
 	}
-	return providers, nil
+	return providers, status
+}
+
+func credentialSource(cfg model.ModelConfig, keyField string) string {
+	if strings.TrimSpace(cfg[keyField]) != "" {
+		return "tenant"
+	}
+	return "env"
+}
+
+func publicBaseURL(base string) string {
+	parsed, err := url.Parse(base)
+	if err != nil || parsed.Host == "" || (parsed.Scheme != "http" && parsed.Scheme != "https") {
+		return ""
+	}
+	// URL 的用户信息、查询参数和片段可能包含凭据。
+	parsed.User = nil
+	parsed.RawQuery, parsed.ForceQuery = "", false
+	parsed.Fragment, parsed.RawFragment = "", ""
+	return parsed.String()
 }
 
 func (r *ProviderResolver) setting(cfg model.ModelConfig, field, defaultValue string) string {

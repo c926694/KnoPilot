@@ -24,6 +24,7 @@ import (
 
 	"github.com/chenpeng/knopilot/internal/config"
 	"github.com/chenpeng/knopilot/internal/handler"
+	"github.com/chenpeng/knopilot/internal/llm"
 	"github.com/chenpeng/knopilot/internal/model"
 	"github.com/chenpeng/knopilot/internal/pkg/auth"
 	"github.com/chenpeng/knopilot/internal/pkg/db"
@@ -45,6 +46,12 @@ func TestWave1Integration(t *testing.T) {
 	t.Chdir("../..")
 	cfg, err := config.Load()
 	requireNoError(t, err)
+	for _, key := range []string{
+		"OPENAI_API_KEY", "OPENAI_BASE_URL", "OPENAI_CHAT_MODEL", "EMBEDDING_API_KEY", "EMBEDDING_API_URL", "EMBEDDING_MODEL",
+		"RERANK_API_KEY", "RERANK_API_URL", "VLM_API_KEY", "VLM_API_URL", "WEB_SEARCH_API_KEY",
+	} {
+		t.Setenv(key, "")
+	}
 
 	pool := openIntegrationDatabase(t, ctx, cfg.DatabaseURL)
 	cache, err := redis.Open(ctx, cfg.RedisAddr)
@@ -173,6 +180,65 @@ func TestWave1Integration(t *testing.T) {
 		if len(isolated) != 0 {
 			t.Fatal("其他工作空间读取到了模型配置")
 		}
+	})
+
+	t.Run("tenant_runtime_status", func(t *testing.T) {
+		const path = "/api/v1/tenant/runtime-status"
+		const envKey = "deployment-credential-test"
+		const tenantKey = "tenant-credential-test"
+		check := func(api integrationAPI, token string, want llm.RuntimeStatus) {
+			t.Helper()
+			raw := call[json.RawMessage](t, api, http.MethodGet, path, token, nil, http.StatusOK)
+			for _, secret := range []string{"api_key", envKey, tenantKey} {
+				if strings.Contains(string(raw), secret) {
+					t.Fatal("运行时状态响应包含凭据")
+				}
+			}
+			var got llm.RuntimeStatus
+			requireNoError(t, json.Unmarshal(raw, &got))
+			if got != want {
+				t.Fatalf("运行时状态为 %+v，期望 %+v", got, want)
+			}
+		}
+		call[any](t, api, http.MethodGet, path, "", nil, http.StatusUnauthorized)
+		check(api, otherTenant.Token, llm.RuntimeStatus{
+			ChatSource: "local", EmbeddingMode: "local", EmbeddingModel: "local-hash-384", RerankSource: "local",
+		})
+
+		for key, value := range map[string]string{
+			"OPENAI_API_KEY": envKey, "OPENAI_CHAT_MODEL": "deployment-chat",
+			"OPENAI_BASE_URL":   "https://account:" + envKey + "@chat.example.invalid/v1?token=" + envKey + "#" + envKey,
+			"EMBEDDING_API_KEY": envKey, "EMBEDDING_API_URL": "https://embed.example.invalid/v1", "EMBEDDING_MODEL": "deployment-embed",
+			"RERANK_API_KEY": envKey, "RERANK_API_URL": "https://rerank.example.invalid/v1",
+			"VLM_API_URL": "https://vlm.example.invalid/parse", "VLM_API_KEY": envKey, "WEB_SEARCH_API_KEY": envKey,
+		} {
+			t.Setenv(key, value)
+		}
+		resolver := llm.NewProviderResolver(repository.NewTenantRepository(pool), cfg.EmbeddingDim)
+		server := httptest.NewServer(handler.NewRouter(pool, cache, jwt, service.NewAuthService(pool, jwt, resolver), knowledge))
+		t.Cleanup(server.Close)
+		envAPI := integrationAPI{server.URL, server.Client()}
+		envStatus := llm.RuntimeStatus{
+			ChatConfigured: true, ChatSource: "env", ChatModel: "deployment-chat", ChatBaseURL: "https://chat.example.invalid/v1",
+			EmbeddingMode: "remote", EmbeddingModel: "deployment-embed", RerankConfigured: true, RerankSource: "env",
+			VLMConfigured: true, WebSearchConfigured: true,
+		}
+		check(envAPI, otherTenant.Token, envStatus)
+
+		call[model.ModelConfig](t, envAPI, http.MethodPut, "/api/v1/tenant/settings", otherTenant.Token, model.ModelConfig{
+			"openai_api_key": tenantKey, "openai_base_url": "https://tenant.example.invalid/v1", "openai_chat_model": "tenant-chat",
+			"embedding_api_key": tenantKey, "embedding_api_url": "https://tenant.example.invalid/v1", "embedding_model": "tenant-embed",
+			"rerank_api_key": tenantKey, "rerank_api_url": "https://tenant.example.invalid/rerank", "web_search_api_key": tenantKey,
+		}, http.StatusOK)
+		check(envAPI, otherTenant.Token, llm.RuntimeStatus{
+			ChatConfigured: true, ChatSource: "tenant", ChatModel: "tenant-chat", ChatBaseURL: "https://tenant.example.invalid/v1",
+			EmbeddingMode: "remote", EmbeddingModel: "tenant-embed", RerankConfigured: true, RerankSource: "tenant",
+			VLMConfigured: true, WebSearchConfigured: true,
+		})
+		check(api, member.Token, llm.RuntimeStatus{
+			ChatConfigured: true, ChatSource: "tenant", ChatModel: "updated-model", ChatBaseURL: "https://api.openai.com/v1",
+			EmbeddingMode: "local", EmbeddingModel: "local-hash-384", RerankSource: "local", WebSearchConfigured: true,
+		})
 	})
 
 	t.Run("knowledge_base_crud_and_isolation", func(t *testing.T) {

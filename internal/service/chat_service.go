@@ -6,6 +6,7 @@ import (
 	"errors"
 	"log/slog"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -126,6 +127,9 @@ func (s *ChatService) Stream(ctx context.Context, turn ChatTurn, bus *event.Even
 	if err := s.chats.StartTurn(ctx, userMessage, main); err != nil {
 		return err
 	}
+	if len(turn.history) == 0 {
+		s.nameSessionFromQuery(ctx, session, input.Query)
+	}
 	// 执行本轮对话并保留成功、中断或错误时已记录的步骤。
 	result, runErr := s.runTurn(ctx, turn, main.ID, bus)
 	main.FinalAnswer, main.StepCount = result.Answer, result.Iterations
@@ -163,6 +167,18 @@ func (s *ChatService) Stream(ctx context.Context, turn ChatTurn, bus *event.Even
 	}
 	return bus.Emit(ctx, event.Done, map[string]any{"message_id": assistant.ID, "trace_id": main.ID,
 		"citations": result.Citations, "usage": result.Usage})
+}
+
+// 根据首轮问题命名仍使用默认标题的会话。
+func (s *ChatService) nameSessionFromQuery(ctx context.Context, session model.ChatSession, query string) {
+	switch session.Title {
+	case "", "新对话", "新会话":
+		characters := []rune(strings.Join(strings.Fields(query), " "))
+		title := string(characters[:min(24, len(characters))])
+		if _, err := s.chats.Update(ctx, session.TenantID, session.UserID, session.ID, &title, nil); err != nil {
+			slog.WarnContext(ctx, "自动更新会话标题失败", "session_id", session.ID, "error", err)
+		}
+	}
 }
 
 func (s *ChatService) runTurn(ctx context.Context, turn ChatTurn, traceID string, bus *event.EventBus) (agent.RunResult, error) {

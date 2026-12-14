@@ -15,6 +15,7 @@ import (
 	"sync"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
@@ -193,8 +194,40 @@ func TestWave3AIntegration(t *testing.T) {
 			t.Fatalf("会话标题更新失败 %+v", sessions)
 		}
 	})
+	t.Run("first_turn_session_title", func(t *testing.T) {
+		const query = " \t 液压泵   \r\n检修前必须先切断电源并确认设备完全停止运行　 "
+		const autoTitle = "液压泵 检修前必须先切断电源并确认设备完全停止运"
+		for _, initialTitle := range []string{"", "新对话", "新会话", "自定义标题"} {
+			session := startSession(t, "")
+			path := "/api/v1/sessions/" + session.ID
+			if initialTitle == "" {
+				emptyTitle := ""
+				_, err := repository.NewChatRepository(pool).Update(ctx, owner.Tenant.ID, owner.User.ID, session.ID, &emptyTitle, nil)
+				requireNoError(t, err)
+			} else {
+				call[model.ChatSession](t, api, http.MethodPut, path, owner.Token,
+					map[string]string{"title": initialTitle}, http.StatusOK)
+			}
+			readWave3Stream(t, ctx, api, owner.Token, path, query, 0, nil)
+			want := autoTitle
+			if initialTitle == "自定义标题" {
+				want = initialTitle
+			}
+			detail := call[service.SessionDetail](t, api, http.MethodGet, path, owner.Token, nil, http.StatusOK)
+			if detail.Session.Title != want {
+				t.Fatalf("会话标题为 %q，期望 %q", detail.Session.Title, want)
+			}
+			call[model.ChatSession](t, api, http.MethodPut, path, owner.Token,
+				map[string]string{"title": "新对话"}, http.StatusOK)
+			readWave3Stream(t, ctx, api, owner.Token, path, "压力上限是多少？", 0, nil)
+			detail = call[service.SessionDetail](t, api, http.MethodGet, path, owner.Token, nil, http.StatusOK)
+			if detail.Session.Title != "新对话" {
+				t.Fatalf("后续问题改变了已有会话标题 %q", detail.Session.Title)
+			}
+		}
+	})
 	t.Run("table_files_and_read_only_queries", func(t *testing.T) {
-		csvDoc := uploadWave3Document(t, ctx, api, owner.Token, kbPath, "orders.csv", []byte("sku,amount\na,10\nb,20\n"))
+		csvDoc := uploadWave3Document(t, ctx, api, owner.Token, kbPath, "orders.csv", []byte("sku,amount\na,10\nb,20\nc,0\nd,0\ne,0\n"))
 		book := excelize.NewFile(excelize.Options{TmpDir: ".scratch/table-import"})
 		defer book.Close()
 		for index, sheet := range []string{"North", "South"} {
@@ -216,13 +249,32 @@ func TestWave3AIntegration(t *testing.T) {
 			requireNoError(t, err)
 			return registry.ExecuteTool(ctx, "analyze_table", args)
 		}
-		if schema, err := execute(csvDoc.ID, "schema", ""); err != nil || schema == nil || !strings.Contains(schema.Output, `"type":"INTEGER"`) {
-			t.Fatalf("CSV 字段推断异常 %+v %v", schema, err)
+		checkSnippet := func(result *tools.ToolResult, expected ...string) string {
+			t.Helper()
+			citations, ok := result.Data["citations"].([]model.Citation)
+			if !ok || len(citations) != 1 || citations[0].Snippet == "" || utf8.RuneCountInString(citations[0].Snippet) > 400 {
+				t.Fatalf("表格引用摘要格式异常 %+v", citations)
+			}
+			snippet := citations[0].Snippet
+			for _, field := range expected {
+				if !strings.Contains(snippet, field) {
+					t.Fatalf("表格引用摘要缺少 %q，得到 %q", field, snippet)
+				}
+			}
+			return snippet
 		}
-		for _, test := range []struct{ id, sql, want string }{
-			{csvDoc.ID, "WITH subtotal AS (SELECT amount FROM dataset) SELECT SUM(amount) AS total FROM subtotal", "[[30]]"},
-			{xlsxDoc.ID, "SELECT __sheet_name, SUM(amount) AS total FROM dataset GROUP BY __sheet_name ORDER BY __sheet_name", `[["North",15],["South",30]]`},
-			{csvDoc.ID, "SELECT 'DELETE; DROP' FROM dataset LIMIT 1", `[["DELETE; DROP"]]`},
+		schema, err := execute(csvDoc.ID, "schema", "")
+		requireNoError(t, err)
+		if !strings.Contains(schema.Output, `"type":"INTEGER"`) {
+			t.Fatalf("CSV 字段推断异常 %+v", schema)
+		}
+		if snippet := checkSnippet(schema, "dataset", "sku TEXT", "amount INTEGER", `["a",10]`, `["b",20]`, `["c",0]`); strings.Contains(snippet, `["d",0]`) {
+			t.Fatalf("表格结构摘要超出前三条样例 %q", snippet)
+		}
+		for _, test := range []struct{ id, sql, want, columns, row string }{
+			{csvDoc.ID, "WITH subtotal AS (SELECT amount FROM dataset) SELECT SUM(amount) AS total FROM subtotal", "[[30]]", "total", "[30]"},
+			{xlsxDoc.ID, "SELECT __sheet_name, SUM(amount) AS total FROM dataset GROUP BY __sheet_name ORDER BY __sheet_name", `[["North",15],["South",30]]`, "__sheet_name, total", `["North",15]`},
+			{csvDoc.ID, "SELECT 'DELETE; DROP' FROM dataset LIMIT 1", `[["DELETE; DROP"]]`, "列名", `["DELETE; DROP"]`},
 		} {
 			result, err := execute(test.id, "query", test.sql)
 			if err != nil {
@@ -233,6 +285,13 @@ func TestWave3AIntegration(t *testing.T) {
 			if string(rows) != test.want {
 				t.Fatalf("查询 %q 得到 %s，期望 %s", test.sql, rows, test.want)
 			}
+			checkSnippet(result, test.sql, test.columns, test.row)
+		}
+		statement := "SELECT sku, amount, '" + strings.Repeat("长内容", 140) + "' AS detail FROM dataset ORDER BY sku"
+		longResult, err := execute(csvDoc.ID, "query", statement)
+		requireNoError(t, err)
+		if snippet := checkSnippet(longResult, "SELECT sku, amount", "sku, amount, detail", `["a",10`, `["b",20`, `["c",0`, `["d",0`); strings.Contains(snippet, `["e",0`) {
+			t.Fatalf("表格查询摘要超出前四条结果 %q", snippet)
 		}
 		for _, sql := range []string{"DROP TABLE dataset", "DELETE FROM dataset", "PRAGMA table_info(dataset)",
 			"SELECT * FROM dataset; SELECT 1", "WITH sample AS (SELECT 1) DELETE FROM dataset", "SELECT * FROM \"pragma_table_info\"('dataset')"} {

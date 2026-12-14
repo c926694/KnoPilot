@@ -9,6 +9,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/chenpeng/knopilot/internal/llm"
 	"github.com/chenpeng/knopilot/internal/model"
 	"github.com/chenpeng/knopilot/internal/pkg/auth"
 	"github.com/chenpeng/knopilot/internal/repository"
@@ -46,19 +47,32 @@ type AuthResult struct {
 }
 
 type AuthService struct {
-	pool    *pgxpool.Pool
-	tenants *repository.TenantRepository
-	users   *repository.UserRepository
-	jwt     *auth.JWT
+	pool      *pgxpool.Pool
+	tenants   *repository.TenantRepository
+	users     *repository.UserRepository
+	jwt       *auth.JWT
+	providers *llm.ProviderResolver
 }
 
-func NewAuthService(pool *pgxpool.Pool, jwt *auth.JWT) *AuthService {
-	return &AuthService{
-		pool:    pool,
-		tenants: repository.NewTenantRepository(pool),
-		users:   repository.NewUserRepository(pool),
-		jwt:     jwt,
+func NewAuthService(pool *pgxpool.Pool, jwt *auth.JWT, providers ...*llm.ProviderResolver) *AuthService {
+	tenants := repository.NewTenantRepository(pool)
+	var resolver *llm.ProviderResolver
+	if len(providers) > 0 {
+		resolver = providers[0]
+	} else {
+		resolver = llm.NewProviderResolver(tenants, llm.StorageEmbeddingDim)
 	}
+	return &AuthService{
+		pool:      pool,
+		tenants:   tenants,
+		users:     repository.NewUserRepository(pool),
+		jwt:       jwt,
+		providers: resolver,
+	}
+}
+
+func (s *AuthService) GetTenantRuntimeStatus(ctx context.Context, tenantID string) (llm.RuntimeStatus, error) {
+	return s.providers.Inspect(ctx, tenantID)
 }
 
 func (s *AuthService) SeedDefaultAdmin(ctx context.Context) error {

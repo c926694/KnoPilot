@@ -80,6 +80,7 @@ func newRouter(pool *pgxpool.Pool, cache *redis.Client, jwt *auth.JWT, accounts 
 	authenticated.GET("/auth/me", ah.me)
 	authenticated.GET("/tenant/settings", ah.getTenantSettings)
 	authenticated.PUT("/tenant/settings", ah.updateTenantSettings)
+	authenticated.GET("/tenant/runtime-status", ah.getTenantRuntimeStatus)
 	authenticated.POST("/kbs", kh.create)
 	authenticated.GET("/kbs", kh.list)
 	authenticated.GET("/kbs/:kbId", kh.get)

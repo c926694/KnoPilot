@@ -41,6 +41,11 @@ func (h authHandler) getTenantSettings(c *gin.Context) {
 	respond(c, http.StatusOK, settings, err)
 }
 
+func (h authHandler) getTenantRuntimeStatus(c *gin.Context) {
+	status, err := h.service.GetTenantRuntimeStatus(c.Request.Context(), c.GetString("tenant_id"))
+	respond(c, http.StatusOK, status, err)
+}
+
 func (h authHandler) updateTenantSettings(c *gin.Context) {
 	var input model.ModelConfig
 	if !bindJSON(c, &input) {

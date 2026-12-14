@@ -16,6 +16,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/xuri/excelize/v2"
 	"modernc.org/sqlite"
@@ -104,16 +105,58 @@ func (t scopedTools) analyze(ctx context.Context, raw json.RawMessage) (*ToolRes
 		return nil, err
 	}
 	data := map[string]any{"table_name": "dataset", "columns": columns, "rows": rows}
+	heading := fmt.Sprintf("SQL %s\n列名 %s\n查询结果 ", truncateTableText(statement, 160), truncateTableText(strings.Join(columns, ", "), 90))
+	rowLimit := 4
 	if input.Action == "schema" {
 		data["columns"] = table.columns
+		fields := make([]string, len(table.columns))
+		for i, column := range table.columns {
+			fields[i] = column.Name + " " + column.Type
+		}
+		heading = fmt.Sprintf("表名 dataset\n字段 %s\n样例 ", truncateTableText(strings.Join(fields, ", "), 160))
+		rowLimit = 3
 	}
 	value, err := json.Marshal(data)
 	if err != nil {
 		return nil, err
 	}
+	snippet, err := tableSnippet(heading, rows[:min(len(rows), rowLimit)])
+	if err != nil {
+		return nil, err
+	}
 	data["citations"] = []model.Citation{{Index: 1, KBID: doc.KBID, KBName: t.kbNames[doc.KBID],
-		DocID: doc.ID, DocName: doc.Filename, Score: 1}}
+		DocID: doc.ID, DocName: doc.Filename, Snippet: snippet, Score: 1}}
 	return &ToolResult{Success: true, Output: fmt.Sprintf("[1] %s (table_name=dataset)\n%s", doc.Filename, value), Data: data}, nil
+}
+
+func tableSnippet(heading string, rows [][]any) (string, error) {
+	if len(rows) == 0 {
+		return heading + "[]", nil
+	}
+	const limit = 400
+	const separator = "；"
+	// 为每行预留字符，防止长文本占满后续样例的空间。
+	rowBudget := (limit - utf8.RuneCountInString(heading) - (len(rows) - 1)) / len(rows)
+	samples := make([]string, len(rows))
+	for i, row := range rows {
+		data, err := json.Marshal(row)
+		if err != nil {
+			return "", err
+		}
+		samples[i] = truncateTableText(string(data), rowBudget)
+	}
+	return heading + strings.Join(samples, separator), nil
+}
+
+func truncateTableText(value string, limit int) string {
+	if limit <= 1 {
+		return ""
+	}
+	characters := []rune(value)
+	if len(characters) <= limit {
+		return value
+	}
+	return string(characters[:limit-1]) + "…"
 }
 
 var sqlQuotedValue = regexp.MustCompile("'(?:''|[^'])*'|\"(?:\"\"|[^\"])*\"|`(?:``|[^`])*`|\\[[^\\]]*\\]")
