@@ -277,9 +277,10 @@ func openIntegrationDatabase(t *testing.T, ctx context.Context, rawURL string) *
 func verifyMigration(t *testing.T, ctx context.Context, pool *pgxpool.Pool) {
 	t.Helper()
 	tables := []string{
-		"agent_approvals", "agent_trace_spans", "agent_traces", "chat_messages", "chat_sessions",
-		"document_chunks", "documents", "eval_datasets", "eval_runs", "knowledge_bases",
-		"mcp_endpoints", "tenants", "user_memories", "users",
+		"agent_approvals", "agent_collab_messages", "agent_collab_runs", "agent_trace_spans", "agent_traces",
+		"chat_messages", "chat_sessions", "document_chunks", "documents", "eval_datasets", "eval_runs",
+		"knowledge_bases", "mcp_endpoints", "sandbox_executions", "tenants", "user_memories", "users",
+		"wiki_issues", "wiki_pages", "wiki_revisions",
 	}
 	rows, err := pool.Query(ctx, `
         SELECT relname FROM pg_class WHERE relnamespace = 'public'::regnamespace AND relkind = 'r' ORDER BY relname`)

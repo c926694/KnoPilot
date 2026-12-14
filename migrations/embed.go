@@ -4,3 +4,6 @@ import _ "embed"
 
 //go:embed 001_init.sql
 var Initial string
+
+//go:embed 002_extensions.sql
+var Extensions string

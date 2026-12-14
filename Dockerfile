@@ -10,6 +10,7 @@ RUN go mod download
 COPY cmd ./cmd
 COPY internal ./internal
 COPY migrations ./migrations
+COPY testdata ./testdata
 
 RUN go build -trimpath -ldflags="-s -w" -o /out/knopilot-server ./cmd/server && \
     go build -trimpath -ldflags="-s -w" -o /out/knopilot-worker ./cmd/worker

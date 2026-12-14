@@ -9,16 +9,20 @@ import (
 )
 
 const (
-	Thinking     = "thinking"
-	ToolCall     = "tool_call"
-	ToolResult   = "tool_result"
-	Citation     = "citation"
-	Compaction   = "compaction"
-	HITLRequest  = "hitl_request"
-	HITLResolved = "hitl_resolved"
-	AnswerDelta  = "answer_delta"
-	Done         = "done"
-	Error        = "error"
+	Thinking       = "thinking"
+	ToolCall       = "tool_call"
+	ToolResult     = "tool_result"
+	Citation       = "citation"
+	Compaction     = "compaction"
+	HITLRequest    = "hitl_request"
+	HITLResolved   = "hitl_resolved"
+	AgentSpawned   = "agent_spawned"
+	AgentStatus    = "agent_status"
+	AgentMessage   = "agent_message"
+	AgentCompleted = "agent_completed"
+	AnswerDelta    = "answer_delta"
+	Done           = "done"
+	Error          = "error"
 )
 
 var ErrClosed = errors.New("event bus is closed")

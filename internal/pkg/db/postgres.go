@@ -44,5 +44,8 @@ func Migrate(ctx context.Context, databaseURL string) error {
 	if _, err := conn.Exec(ctx, migrations.Initial, pgx.QueryExecModeSimpleProtocol); err != nil {
 		return fmt.Errorf("执行 001_init.sql: %w", err)
 	}
+	if _, err := conn.Exec(ctx, migrations.Extensions, pgx.QueryExecModeSimpleProtocol); err != nil {
+		return fmt.Errorf("执行 002_extensions.sql: %w", err)
+	}
 	return nil
 }
